@@ -152,4 +152,10 @@ public abstract class WLDecoratedPeer extends WLWindowPeer {
             return super.getCursor(x, y);
         }
     }
+
+    @Override
+    public void dispose() {
+        decoration.dispose();
+        super.dispose();
+    }
 }
