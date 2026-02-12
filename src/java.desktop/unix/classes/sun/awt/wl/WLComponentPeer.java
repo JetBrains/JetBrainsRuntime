@@ -776,7 +776,8 @@ public class WLComponentPeer implements ComponentPeer {
                 // Skip all painting while layouting and all UPDATEs
                 // while waiting for native paint
                 if (!isLayouting && !paintPending) {
-                    paintArea.paint(target, false);
+                    paintArea.paint(target, true);
+                    WLToolkit.getWLToolkit().flushOnscreenGraphics(target);
                 }
                 return;
             case FocusEvent.FOCUS_LOST:
