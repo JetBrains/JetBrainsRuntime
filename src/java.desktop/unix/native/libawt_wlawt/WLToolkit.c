@@ -108,23 +108,31 @@ static jfieldID hasEnterEventFID;
 static jfieldID hasLeaveEventFID;
 static jfieldID hasMotionEventFID;
 static jfieldID hasButtonEventFID;
+static jfieldID hasAxisSourceEventFID;
 static jfieldID serialFID;
 static jfieldID surfaceFID;
-static jfieldID timestampFID;
+static jfieldID latestTimestampFID;
 static jfieldID surfaceXFID;
 static jfieldID surfaceYFID;
+static jfieldID motionTimestampFID;
+static jfieldID buttonTimestampFID;
 static jfieldID buttonCodeFID;
 static jfieldID isButtonPressedFID;
+static jfieldID axisSourceFID;
 static jfieldID xAxis_hasVectorValueFID;
-static jfieldID xAxis_hasStopEventFID;
 static jfieldID xAxis_hasSteps120ValueFID;
+static jfieldID xAxis_hasStopEventFID;
+static jfieldID xAxis_vectorTimestampFID;
 static jfieldID xAxis_vectorValueFID;
 static jfieldID xAxis_steps120ValueFID;
+static jfieldID xAxis_stopEventTimestampFID;
 static jfieldID yAxis_hasVectorValueFID;
-static jfieldID yAxis_hasStopEventFID;
 static jfieldID yAxis_hasSteps120ValueFID;
+static jfieldID yAxis_hasStopEventFID;
+static jfieldID yAxis_vectorTimestampFID;
 static jfieldID yAxis_vectorValueFID;
 static jfieldID yAxis_steps120ValueFID;
+static jfieldID yAxis_stopEventTimestampFID;
 
 static jmethodID handleWaylandLogMID;
 static jmethodID handleProtocolErrorMID;
@@ -136,7 +144,10 @@ static jmethodID dispatchRelativePointerEventMID;
 static jmethodID dispatchPinchBeginEventMID;
 static jmethodID dispatchPinchUpdateEventMID;
 static jmethodID dispatchPinchEndEventMID;
+static jmethodID dispatchHoldBeginEventMID;
+static jmethodID dispatchHoldEndEventMID;
 static jfieldID enablePinchAsCtrlWheelFID;
+static jfieldID enableKineticScrollingFID;
 static jmethodID handleToplevelIconSizeMID;
 
 static jmethodID isNativeInputMethodSupportEnabledMID;
@@ -177,30 +188,41 @@ struct pointer_event_cumulative {
     bool has_button_event        : 1;
     bool has_axis_source_event   : 1;
 
-    uint32_t   time;
+    // timestamp of the latest received timestamped event (i.e. motion, button, axis, axis_stop) in the frame
+    uint32_t   latest_time;
     uint32_t   serial;
     struct wl_surface* surface;
 
+    // wl_pointer::enter or wl_pointer::motion
     wl_fixed_t surface_x;
     wl_fixed_t surface_y;
 
+    // wl_pointer::motion
+    uint32_t   motion_time;
+
+    // wl_pointer::button
+    uint32_t   button_time;
     uint32_t   button;
-    uint32_t   state;
+    uint32_t   button_state;
 
     struct {
         // wl_pointer::axis
         bool has_vector_value   : 1;
-        // wl_pointer::axis_stop
-        bool has_stop_event     : 1;
         // wl_pointer::axis_discrete or wl_pointer::axis_value120
         bool has_steps120_value : 1;
+        // wl_pointer::axis_stop
+        bool has_stop_event     : 1;
 
         // wl_pointer::axis
+        uint32_t   vector_timestamp;
         wl_fixed_t vector_value;
 
         // wl_pointer::axis_discrete or wl_pointer::axis_value120
         // In the former case, the value is multiplied by 120 for compatibility with wl_pointer::axis_value120
         int32_t    steps120_value;
+
+        // time parameter of wl_pointer::axis_stop
+        uint32_t stop_time;
     } axes[2];
     uint32_t axis_source;
 };
@@ -233,7 +255,8 @@ wl_pointer_motion(void *data, struct wl_pointer *wl_pointer, uint32_t time,
                   wl_fixed_t surface_x, wl_fixed_t surface_y)
 {
     pointer_event.has_motion_event = true;
-    pointer_event.time             = time;
+    pointer_event.latest_time      = time;
+    pointer_event.motion_time      = time;
     pointer_event.surface_x        = surface_x,
     pointer_event.surface_y        = surface_y;
 }
@@ -243,10 +266,11 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
                   uint32_t time, uint32_t button, uint32_t state)
 {
     pointer_event.has_button_event = true;
-    pointer_event.time             = time;
+    pointer_event.latest_time      = time;
     pointer_event.serial           = serial;
+    pointer_event.button_time      = time;
     pointer_event.button           = button,
-    pointer_event.state            = state;
+    pointer_event.button_state     = state;
 }
 
 static void
@@ -259,7 +283,8 @@ wl_pointer_axis(void *data, struct wl_pointer *wl_pointer, uint32_t time,
     }
 
     pointer_event.axes[axis].has_vector_value = true;
-    pointer_event.time                        = time;
+    pointer_event.latest_time                 = time;
+    pointer_event.axes[axis].vector_timestamp = time;
     pointer_event.axes[axis].vector_value    += value;
 }
 
@@ -281,7 +306,8 @@ wl_pointer_axis_stop(void *data, struct wl_pointer *wl_pointer,
     }
 
     pointer_event.axes[axis].has_stop_event = true;
-    pointer_event.time                      = time;
+    pointer_event.latest_time               = time;
+    pointer_event.axes[axis].stop_time      = time;
 }
 
 static void
@@ -330,29 +356,39 @@ fillJavaPointerEvent(JNIEnv* env, jobject pointerEventRef)
     (*env)->SetBooleanField(env, pointerEventRef, hasLeaveEventFID, pointer_event.has_leave_event);
     (*env)->SetBooleanField(env, pointerEventRef, hasMotionEventFID, pointer_event.has_motion_event);
     (*env)->SetBooleanField(env, pointerEventRef, hasButtonEventFID, pointer_event.has_button_event);
+    (*env)->SetBooleanField(env, pointerEventRef, hasAxisSourceEventFID, pointer_event.has_axis_source_event);
 
     (*env)->SetLongField(env, pointerEventRef, surfaceFID, (long)pointer_event.surface);
     (*env)->SetLongField(env, pointerEventRef, serialFID, pointer_event.serial);
-    (*env)->SetLongField(env, pointerEventRef, timestampFID, pointer_event.time);
+    (*env)->SetLongField(env, pointerEventRef, latestTimestampFID, pointer_event.latest_time);
 
     (*env)->SetIntField(env, pointerEventRef, surfaceXFID, wl_fixed_to_int(pointer_event.surface_x));
     (*env)->SetIntField(env, pointerEventRef, surfaceYFID, wl_fixed_to_int(pointer_event.surface_y));
 
+    (*env)->SetLongField(env, pointerEventRef, motionTimestampFID, pointer_event.motion_time);
+
+    (*env)->SetLongField(env, pointerEventRef, buttonTimestampFID, pointer_event.button_time);
     (*env)->SetIntField(env, pointerEventRef, buttonCodeFID, (jint)pointer_event.button);
     (*env)->SetBooleanField(env, pointerEventRef, isButtonPressedFID,
-                            (pointer_event.state == WL_POINTER_BUTTON_STATE_PRESSED));
+                            (pointer_event.button_state == WL_POINTER_BUTTON_STATE_PRESSED));
+
+    (*env)->SetIntField(env, pointerEventRef, axisSourceFID, (jint)pointer_event.axis_source);
 
     (*env)->SetBooleanField(env, pointerEventRef, xAxis_hasVectorValueFID,   pointer_event.axes[1].has_vector_value);
-    (*env)->SetBooleanField(env, pointerEventRef, xAxis_hasStopEventFID,     pointer_event.axes[1].has_stop_event);
     (*env)->SetBooleanField(env, pointerEventRef, xAxis_hasSteps120ValueFID, pointer_event.axes[1].has_steps120_value);
+    (*env)->SetBooleanField(env, pointerEventRef, xAxis_hasStopEventFID,     pointer_event.axes[1].has_stop_event);
+    (*env)->SetLongField   (env, pointerEventRef, xAxis_vectorTimestampFID,  pointer_event.axes[1].vector_timestamp);
     (*env)->SetDoubleField (env, pointerEventRef, xAxis_vectorValueFID,      wl_fixed_to_double(pointer_event.axes[1].vector_value));
     (*env)->SetIntField    (env, pointerEventRef, xAxis_steps120ValueFID,    pointer_event.axes[1].steps120_value);
+    (*env)->SetLongField   (env, pointerEventRef, xAxis_stopEventTimestampFID, pointer_event.axes[1].stop_time);
 
     (*env)->SetBooleanField(env, pointerEventRef, yAxis_hasVectorValueFID,   pointer_event.axes[0].has_vector_value);
-    (*env)->SetBooleanField(env, pointerEventRef, yAxis_hasStopEventFID,     pointer_event.axes[0].has_stop_event);
     (*env)->SetBooleanField(env, pointerEventRef, yAxis_hasSteps120ValueFID, pointer_event.axes[0].has_steps120_value);
+    (*env)->SetBooleanField(env, pointerEventRef, yAxis_hasStopEventFID,     pointer_event.axes[0].has_stop_event);
+    (*env)->SetLongField   (env, pointerEventRef, yAxis_vectorTimestampFID,  pointer_event.axes[0].vector_timestamp);
     (*env)->SetDoubleField (env, pointerEventRef, yAxis_vectorValueFID,      wl_fixed_to_double(pointer_event.axes[0].vector_value));
     (*env)->SetIntField    (env, pointerEventRef, yAxis_steps120ValueFID,    pointer_event.axes[0].steps120_value);
+    (*env)->SetLongField   (env, pointerEventRef, yAxis_stopEventTimestampFID, pointer_event.axes[0].stop_time);
 }
 
 static void
@@ -562,6 +598,31 @@ static const struct zwp_pointer_gesture_pinch_v1_listener pinch_gesture_listener
     .end    = pinch_gesture_end
 };
 
+#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
+static void
+hold_gesture_begin(void *data, struct zwp_pointer_gesture_hold_v1 *hold,
+                   uint32_t serial, uint32_t time, struct wl_surface *surface, uint32_t fingers)
+{
+    JNIEnv* env = getEnv();
+    (*env)->CallStaticVoidMethod(env, tkClass, dispatchHoldBeginEventMID, (jint)fingers);
+    wlListenerCheckException(env);
+}
+
+static void
+hold_gesture_end(void *data, struct zwp_pointer_gesture_hold_v1 *hold,
+                 uint32_t serial, uint32_t time, int32_t cancelled)
+{
+    JNIEnv* env = getEnv();
+    (*env)->CallStaticVoidMethod(env, tkClass, dispatchHoldEndEventMID, (jboolean)(cancelled != 0));
+    wlListenerCheckException(env);
+}
+
+static const struct zwp_pointer_gesture_hold_v1_listener hold_gesture_listener = {
+    .begin = hold_gesture_begin,
+    .end   = hold_gesture_end
+};
+#endif
+
 static void
 wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
 {
@@ -580,13 +641,24 @@ wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
                     zwp_relative_pointer_v1_add_listener(rptr, &relative_pointer_listener, NULL);
                 }
             }
-            if (pointer_gestures != NULL) {
+            JNIEnv *env = getEnv();
+            if (pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)) {
                 struct zwp_pointer_gesture_pinch_v1* pinch
                     = zwp_pointer_gestures_v1_get_pinch_gesture(pointer_gestures, wl_pointer);
                 if (pinch != NULL) {
                     zwp_pointer_gesture_pinch_v1_add_listener(pinch, &pinch_gesture_listener, NULL);
                 }
             }
+#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
+            if (pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID)
+                && zwp_pointer_gestures_v1_get_version(pointer_gestures) >= ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION) {
+                struct zwp_pointer_gesture_hold_v1* hold
+                    = zwp_pointer_gestures_v1_get_hold_gesture(pointer_gestures, wl_pointer);
+                if (hold != NULL) {
+                    zwp_pointer_gesture_hold_v1_add_listener(hold, &hold_gesture_listener, NULL);
+                }
+            }
+#endif
         }
     } else if (!has_pointer && wl_pointer != NULL) {
         wl_pointer_release(wl_pointer);
@@ -732,8 +804,20 @@ registry_global(void *data, struct wl_registry *wl_registry,
     }
     else if (strcmp(interface, zwp_pointer_gestures_v1_interface.name) == 0) {
         JNIEnv *env = getEnv();
-        if (env != NULL && (*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)) {
-            pointer_gestures = wl_registry_bind(wl_registry, name, &zwp_pointer_gestures_v1_interface, 1);
+        if (env != NULL
+            && ((*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)
+                || (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID))) {
+#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
+            // Hold gestures are needed for kinetic scrolling
+            const uint32_t versionToBind =
+                (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID)
+                    ? ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION : 1;
+#else
+            // The protocol XML used at build time has no hold gestures; binding a newer version would be a client error
+            const uint32_t versionToBind = 1;
+#endif
+            pointer_gestures = wl_registry_bind(
+                wl_registry, name, &zwp_pointer_gestures_v1_interface, MIN(versionToBind, version));
         }
     }
     else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
@@ -849,26 +933,36 @@ initJavaRefs(JNIEnv *env, jclass clazz)
                       JNI_FALSE);
     CHECK_NULL_RETURN(hasButtonEventFID = (*env)->GetFieldID(env, pointerEventClass, "has_button_event", "Z"),
                       JNI_FALSE);
+    CHECK_NULL_RETURN(hasAxisSourceEventFID = (*env)->GetFieldID(env, pointerEventClass, "has_axis_source_event", "Z"),
+                      JNI_FALSE);
 
     CHECK_NULL_RETURN(serialFID = (*env)->GetFieldID(env, pointerEventClass, "serial", "J"), JNI_FALSE);
     CHECK_NULL_RETURN(surfaceFID = (*env)->GetFieldID(env, pointerEventClass, "surface", "J"), JNI_FALSE);
-    CHECK_NULL_RETURN(timestampFID = (*env)->GetFieldID(env, pointerEventClass, "timestamp", "J"), JNI_FALSE);
+    CHECK_NULL_RETURN(latestTimestampFID = (*env)->GetFieldID(env, pointerEventClass, "latestTimestamp", "J"), JNI_FALSE);
     CHECK_NULL_RETURN(surfaceXFID = (*env)->GetFieldID(env, pointerEventClass, "surface_x", "I"), JNI_FALSE);
     CHECK_NULL_RETURN(surfaceYFID = (*env)->GetFieldID(env, pointerEventClass, "surface_y", "I"), JNI_FALSE);
+    CHECK_NULL_RETURN(motionTimestampFID = (*env)->GetFieldID(env, pointerEventClass, "motionTimestamp", "J"), JNI_FALSE);
+    CHECK_NULL_RETURN(buttonTimestampFID = (*env)->GetFieldID(env, pointerEventClass, "buttonTimestamp", "J"), JNI_FALSE);
     CHECK_NULL_RETURN(buttonCodeFID = (*env)->GetFieldID(env, pointerEventClass, "buttonCode", "I"), JNI_FALSE);
     CHECK_NULL_RETURN(isButtonPressedFID = (*env)->GetFieldID(env, pointerEventClass, "isButtonPressed", "Z"), JNI_FALSE);
 
+    CHECK_NULL_RETURN(axisSourceFID = (*env)->GetFieldID(env, pointerEventClass, "axisSource", "I"), JNI_FALSE);
+
     CHECK_NULL_RETURN(xAxis_hasVectorValueFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_hasVectorValue", "Z"), JNI_FALSE);
-    CHECK_NULL_RETURN(xAxis_hasStopEventFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_hasStopEvent", "Z"), JNI_FALSE);
     CHECK_NULL_RETURN(xAxis_hasSteps120ValueFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_hasSteps120Value", "Z"), JNI_FALSE);
+    CHECK_NULL_RETURN(xAxis_hasStopEventFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_hasStopEvent", "Z"), JNI_FALSE);
+    CHECK_NULL_RETURN(xAxis_vectorTimestampFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_vectorTimestamp", "J"), JNI_FALSE);
     CHECK_NULL_RETURN(xAxis_vectorValueFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_vectorValue", "D"), JNI_FALSE);
     CHECK_NULL_RETURN(xAxis_steps120ValueFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_steps120Value", "I"), JNI_FALSE);
+    CHECK_NULL_RETURN(xAxis_stopEventTimestampFID = (*env)->GetFieldID(env, pointerEventClass, "xAxis_stopEventTimestamp", "J"), JNI_FALSE);
 
     CHECK_NULL_RETURN(yAxis_hasVectorValueFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_hasVectorValue", "Z"), JNI_FALSE);
-    CHECK_NULL_RETURN(yAxis_hasStopEventFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_hasStopEvent", "Z"), JNI_FALSE);
     CHECK_NULL_RETURN(yAxis_hasSteps120ValueFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_hasSteps120Value", "Z"), JNI_FALSE);
+    CHECK_NULL_RETURN(yAxis_hasStopEventFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_hasStopEvent", "Z"), JNI_FALSE);
+    CHECK_NULL_RETURN(yAxis_vectorTimestampFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_vectorTimestamp", "J"), JNI_FALSE);
     CHECK_NULL_RETURN(yAxis_vectorValueFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_vectorValue", "D"), JNI_FALSE);
     CHECK_NULL_RETURN(yAxis_steps120ValueFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_steps120Value", "I"), JNI_FALSE);
+    CHECK_NULL_RETURN(yAxis_stopEventTimestampFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_stopEventTimestamp", "J"), JNI_FALSE);
 
     CHECK_NULL_RETURN(handleWaylandLogMID = (*env)->GetStaticMethodID(env, tkClass, "handleWaylandLog", "(Ljava/lang/String;)V"), JNI_FALSE);
     CHECK_NULL_RETURN(handleProtocolErrorMID = (*env)->GetStaticMethodID(env, tkClass,
@@ -898,7 +992,10 @@ initJavaRefs(JNIEnv *env, jclass clazz)
     CHECK_NULL_RETURN(dispatchPinchBeginEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchBeginEvent", "(JI)V"), JNI_FALSE);
     CHECK_NULL_RETURN(dispatchPinchUpdateEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchUpdateEvent", "(D)V"), JNI_FALSE);
     CHECK_NULL_RETURN(dispatchPinchEndEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchEndEvent", "()V"), JNI_FALSE);
+    CHECK_NULL_RETURN(dispatchHoldBeginEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchHoldBeginEvent", "(I)V"), JNI_FALSE);
+    CHECK_NULL_RETURN(dispatchHoldEndEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchHoldEndEvent", "(Z)V"), JNI_FALSE);
     CHECK_NULL_RETURN(enablePinchAsCtrlWheelFID = (*env)->GetStaticFieldID(env, tkClass, "ENABLE_PINCH_AS_CTRL_WHEEL", "Z"), JNI_FALSE);
+    CHECK_NULL_RETURN(enableKineticScrollingFID = (*env)->GetStaticFieldID(env, tkClass, "ENABLE_KINETIC_SCROLLING", "Z"), JNI_FALSE);
 
     CHECK_NULL_RETURN(isNativeInputMethodSupportEnabledMID = (*env)->GetStaticMethodID(env, tkClass,
                                                                                        "isNativeInputMethodSupportEnabled",
