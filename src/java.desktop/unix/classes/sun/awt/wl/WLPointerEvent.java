@@ -46,30 +46,42 @@ class WLPointerEvent {
     private boolean has_leave_event;
     private boolean has_motion_event;
     private boolean has_button_event;
+    private boolean has_axis_source_event;
 
-    private long    surface; /// 'struct wl_surface *' this event appertains to
+    private long    latestTimestamp;          // timestamp of the latest received timestamped event (i.e. motion, button, axis, axis_stop) in the frame
     private long    serial;
-    private long    timestamp;
+    private long    surface; /// 'struct wl_surface *' this event appertains to
 
-    private int     surface_x;
+    private int     surface_x;                // wl_pointer::enter or wl_pointer::motion
     private int     surface_y;
 
-    private int     buttonCode; // pointer button code corresponding to PointerButtonCodes.linuxCode
-    private boolean isButtonPressed; // true if button was pressed, false if released
+    private long    motionTimestamp;          // time parameter of the wl_pointer::motion event
 
-    private boolean xAxis_hasVectorValue;   // whether xAxis_vectorValue is valid
-    private boolean xAxis_hasStopEvent;     // whether wl_pointer::axis_stop event has been received for this axis
-    private boolean xAxis_hasSteps120Value; // whether xAxis_steps120Value is valid
-    private double  xAxis_vectorValue;      // "length of vector in surface-local coordinate space" (source: wayland.xml)
-    private int     xAxis_steps120Value;    // "high-resolution wheel scroll information, with each multiple of 120
-                                            //  representing one logical scroll step (a wheel detent)" (source: wayland.xml)
+    private long    buttonTimestamp;          // time parameter of the wl_pointer::button event
+    private int     buttonCode;               // pointer button code corresponding to PointerButtonCodes.linuxCode
+    private boolean isButtonPressed;          // true if button was pressed, false if released
 
-    private boolean yAxis_hasVectorValue;   // whether yAxis_vectorValue is valid
-    private boolean yAxis_hasStopEvent;     // whether wl_pointer::axis_stop event has been received for this axis
-    private boolean yAxis_hasSteps120Value; // whether yAxis_steps120Value is valid
-    private double  yAxis_vectorValue;      // "length of vector in surface-local coordinate space" (source: wayland.xml)
-    private int     yAxis_steps120Value;    // "high-resolution wheel scroll information, with each multiple of 120
-                                            //  representing one logical scroll step (a wheel detent)" (source: wayland.xml)
+    private int     axisSource;               // axis source type from axis_source event
+
+    private boolean xAxis_hasVectorValue;     // whether xAxis_vectorValue is valid
+    private boolean xAxis_hasStopEvent;       // whether wl_pointer::axis_stop event has been received for this axis
+                                              // and xAxis_stopEventTimestamp is valid
+    private boolean xAxis_hasSteps120Value;   // whether xAxis_steps120Value is valid
+    private long    xAxis_vectorTimestamp;    // time parameter of the wl_pointer::axis event (x axis)
+    private double  xAxis_vectorValue;        // "length of vector in surface-local coordinate space" (source: wayland.xml)
+    private int     xAxis_steps120Value;      // "high-resolution wheel scroll information, with each multiple of 120
+                                              // representing one logical scroll step (a wheel detent)" (source: wayland.xml)
+    private long    xAxis_stopEventTimestamp; // time parameter of the wl_pointer::axis_stop event
+
+    private boolean yAxis_hasVectorValue;     // whether yAxis_vectorValue is valid
+    private boolean yAxis_hasStopEvent;       // whether wl_pointer::axis_stop event has been received for this axis
+                                              // and yAxis_stopEventTimestamp is valid
+    private boolean yAxis_hasSteps120Value;   // whether yAxis_steps120Value is valid
+    private long    yAxis_vectorTimestamp;    // time parameter of the wl_pointer::axis event (y axis)
+    private double  yAxis_vectorValue;        // "length of vector in surface-local coordinate space" (source: wayland.xml)
+    private int     yAxis_steps120Value;      // "high-resolution wheel scroll information, with each multiple of 120
+                                              // representing one logical scroll step (a wheel detent)" (source: wayland.xml)
+    private long    yAxis_stopEventTimestamp; // time parameter of the wl_pointer::axis_stop event
 
     private WLPointerEvent() {}
 
@@ -168,6 +180,32 @@ class WLPointerEvent {
         }
     }
 
+    /** The {@code wl_pointer::axis_source} enum (don't confuse with the event of the same name). */
+    public enum AxisSourceType {
+        WHEEL(0),
+        FINGER(1),
+        CONTINUOUS(2),
+        WHEEL_TILT(3),
+
+        ;
+
+        public final int rawValue;
+
+        AxisSourceType(int rawValue) {
+            this.rawValue = rawValue;
+        }
+
+        static AxisSourceType recognizedOrNull(final int rawValue) {
+            for (var e : values()) {
+                if (e.rawValue == rawValue) {
+                    return e;
+                }
+            }
+            return null;
+        }
+    }
+
+
     public boolean hasEnterEvent() {
         return has_enter_event;
     }
@@ -184,8 +222,13 @@ class WLPointerEvent {
         return has_button_event;
     }
 
-    public boolean hasAxisEvent() {
-        return xAxisHasEvents() || yAxisHasEvents();
+    public boolean hasAxisSourceEvent() {
+        return has_axis_source_event;
+    }
+
+    /** {@code axis} / {@code axis_source} / {@code axis_stop} / {@code axis_discrete} / {@code axis_value120} / {@code axis_relative_direction}. */
+    public boolean hasAnyAxisLikeEvents() {
+        return hasAxisSourceEvent() || xAxisHasEvents() || yAxisHasEvents();
     }
 
     /**
@@ -203,10 +246,13 @@ class WLPointerEvent {
     }
 
     /**
-     * @return true if this event's field 'timestamp' is valid.
+     * @return true if this frame has at least one of the timestamped events (motion, button, axis, axis_stop).
      */
     public boolean hasTimestamp() {
-        return hasMotionEvent() || hasButtonEvent();
+        return hasMotionEvent() ||
+               hasButtonEvent() ||
+               xAxisHasVectorValue() || xAxisHasStopEvent() ||
+               yAxisHasVectorValue() || yAxisHasStopEvent();
     }
 
     /**
@@ -226,9 +272,18 @@ class WLPointerEvent {
         return serial;
     }
 
-    public long getTimestamp() {
+    /**
+     * @return the timestamp of the latest received timestamped event (i.e. motion, button, axis, axis_stop) in the frame
+     * @see #getMotionTimestamp()
+     * @see #getButtonTimestamp()
+     * @see #getXAxisVectorTimestamp()
+     * @see #getYAxisVectorTimestamp()
+     * @see #getXAxisStopEventTimestamp()
+     * @see #getYAxisStopEventTimestamp()
+     */
+    public long getLatestTimestamp() {
         assert hasTimestamp() : "The event must have a valid timestamp";
-        return timestamp;
+        return latestTimestamp;
     }
 
     public int getSurfaceX() {
@@ -241,6 +296,16 @@ class WLPointerEvent {
         return surface_y;
     }
 
+    public long getMotionTimestamp() {
+        assert hasMotionEvent() : "Must have a motion event to get the motion timestamp";
+        return motionTimestamp;
+    }
+
+    public long getButtonTimestamp() {
+        assert hasButtonEvent() : "Must have a button event to get the button timestamp";
+        return buttonTimestamp;
+    }
+
     public int getButtonCode() {
         assert hasButtonEvent() : "Must have a button event to get the button code";
         return buttonCode;
@@ -249,6 +314,11 @@ class WLPointerEvent {
     public boolean getIsButtonPressed() {
         assert hasButtonEvent() : "Must have a button event to get the button state";
         return isButtonPressed;
+    }
+
+    public int getAxisSource() {
+        assert hasAxisSourceEvent() : "Must have an axis_source event to get the axis source";
+        return axisSource;
     }
 
     public boolean xAxisHasEvents() {
@@ -269,6 +339,11 @@ class WLPointerEvent {
         return xAxis_hasSteps120Value;
     }
 
+    public long getXAxisVectorTimestamp() {
+        assert xAxisHasVectorValue() : "Must have an X axis vector value";
+        return xAxis_vectorTimestamp;
+    }
+
     public double getXAxisVectorValue() {
         assert xAxisHasVectorValue() : "Must have an X axis vector value";
         return xAxis_vectorValue;
@@ -277,6 +352,11 @@ class WLPointerEvent {
     public int getXAxisSteps120Value() {
         assert xAxisHasSteps120Value() : "Must have an X axis steps120 value";
         return xAxis_steps120Value;
+    }
+
+    public long getXAxisStopEventTimestamp() {
+        assert xAxisHasStopEvent() : "Must have an X axis_stop event";
+        return xAxis_stopEventTimestamp;
     }
 
     public boolean yAxisHasEvents() {
@@ -297,6 +377,11 @@ class WLPointerEvent {
         return yAxis_hasSteps120Value;
     }
 
+    public long getYAxisVectorTimestamp() {
+        assert yAxisHasVectorValue() : "Must have an Y axis vector value";
+        return yAxis_vectorTimestamp;
+    }
+
     public double getYAxisVectorValue() {
         assert yAxisHasVectorValue()  : "Must have an Y axis vector value";
         return yAxis_vectorValue;
@@ -307,65 +392,102 @@ class WLPointerEvent {
         return yAxis_steps120Value;
     }
 
+    public long getYAxisStopEventTimestamp() {
+        assert yAxisHasStopEvent() : "Must have an Y axis_stop event";
+        return yAxis_stopEventTimestamp;
+    }
+
     @Override
     public String toString() {
         final StringBuilder builder = new StringBuilder();
-        builder.append("WLPointerEvent(");
+
+        String delimiter = "";
+
+        builder.append("WLPointerEvent@").append(Long.toHexString(System.identityHashCode(this))).append('(');
+
         if (hasSurface()) {
-            builder.append("surface: 0x").append(Long.toHexString(getSurface()));
+            builder.append(delimiter).append("surface: 0x").append(Long.toHexString(getSurface()));
+            delimiter = " ";
         }
 
         if (hasSerial()) {
-            builder.append(", serial: ").append(getSerial());
+            builder.append(delimiter).append("serial: ").append(getSerial());
+            delimiter = " ";
         }
 
         if (hasTimestamp()) {
-            builder.append(", timestamp: ").append(getTimestamp());
+            builder.append(delimiter).append("latestTimestamp: ").append(getLatestTimestamp());
+            delimiter = " ";
         }
 
-        if (hasEnterEvent()) builder.append(" enter");
-        if (hasLeaveEvent()) builder.append(" leave");
+        if (hasEnterEvent()) {
+            builder.append(delimiter).append("enter");
+            delimiter = " ";
+        }
+        if (hasLeaveEvent()) {
+            builder.append(delimiter).append("leave");
+            delimiter = " ";
+        }
 
         if (hasMotionEvent()) {
-            builder.append(" motion ");
+            builder.append(delimiter).append("motion ");
             builder.append("x: ").append(getSurfaceX()).append(", y: ").append(getSurfaceY());
-
+            builder.append(", timestamp: ").append(getMotionTimestamp());
+            delimiter = " ";
         }
+
         if (hasButtonEvent()) {
-            builder.append(" button ");
-
-            builder.append(buttonCodeToString(getButtonCode())).append(" ");
-            builder.append(getIsButtonPressed() ? "pressed" : "released");
+            builder.append(delimiter).append("button ");
+            builder.append(buttonCodeToString(getButtonCode()));
+            builder.append(getIsButtonPressed() ? " pressed" : " released");
+            builder.append(", timestamp: ").append(getButtonTimestamp());
+            delimiter = " ";
         }
 
-        if (hasAxisEvent()) {
-            builder.append(" axis");
+        if (hasAnyAxisLikeEvents()) {
+            builder.append(delimiter).append("axis");
+
+            delimiter = " ";
+
+            if (hasAxisSourceEvent()) {
+                builder.append(delimiter).append("source: ").append(getAxisSource())
+                                         .append(" (AxisSourceType=").append(AxisSourceType.recognizedOrNull(getAxisSource())).append(')');
+                delimiter = ", ";
+            }
+
             if (yAxisHasEvents()) {
-                builder.append(" vertical-scroll:");
+                builder.append(delimiter).append("vertical-scroll:");
 
                 if (yAxisHasVectorValue()) {
                     builder.append(" ").append(getYAxisVectorValue());
+                    builder.append(" timestamp ").append(getYAxisVectorTimestamp());
                 }
                 if (yAxisHasSteps120Value()) {
                     builder.append(" ").append(getYAxisSteps120Value()).append("/120 steps");
                 }
                 if (yAxisHasStopEvent()) {
                     builder.append(" stop");
+                    builder.append(" timestamp ").append(getYAxisStopEventTimestamp());
                 }
+                delimiter = ", ";
             }
             if (xAxisHasEvents()) {
-                builder.append(" horizontal-scroll:");
+                builder.append(delimiter).append("horizontal-scroll:");
 
                 if (xAxisHasVectorValue()) {
                     builder.append(" ").append(getXAxisVectorValue());
+                    builder.append(" timestamp ").append(getXAxisVectorTimestamp());
                 }
                 if (xAxisHasSteps120Value()) {
                     builder.append(" ").append(getXAxisSteps120Value()).append("/120 steps");
                 }
                 if (xAxisHasStopEvent()) {
                     builder.append(" stop");
+                    builder.append(" timestamp ").append(getXAxisStopEventTimestamp());
                 }
+                delimiter = ", ";
             }
+            delimiter = " ";
         }
 
         builder.append(")");

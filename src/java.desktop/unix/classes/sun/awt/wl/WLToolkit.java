@@ -179,8 +179,9 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
     static {
         // This field must be initialized BEFORE initIDs is called because it'll be read there
         ENABLE_NATIVE_IM_SUPPORT = obtainWhetherToEnableNativeIMSupport();
-        // Same for this one
+        // Same for these ones
         ENABLE_PINCH_AS_CTRL_WHEEL = Boolean.getBoolean("sun.awt.wl.PinchAsCtrlWheel");
+        ENABLE_KINETIC_SCROLLING = Boolean.parseBoolean(System.getProperty("sun.awt.wl.KineticScrolling", "true"));
 
         if (!GraphicsEnvironment.isHeadless()) {
             initIDs();
@@ -344,6 +345,7 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
     // If true, touchpad pinch gestures are translated into Ctrl + mouse wheel events, like on Windows.
     // Read by the native code.
     private final static boolean ENABLE_PINCH_AS_CTRL_WHEEL;
+    private final static boolean ENABLE_KINETIC_SCROLLING;
 
     private final Semaphore eventsQueued = new Semaphore(0);
 
@@ -437,6 +439,7 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
         // Invoked from the native code
         assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
 
+        stopKineticScrolling(true);
         pinchSurfacePtr = (fingers == PINCH_FINGERS) ? surfacePtr : 0;
         pinchPrevTotal = 0;
         pinchDispatchedRound = 0;
@@ -482,6 +485,33 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
         pinchSurfacePtr = 0;
     }
 
+    static boolean isKineticScrollingEnabled() {
+        return ENABLE_KINETIC_SCROLLING;
+    }
+
+    private static void stopKineticScrolling(boolean finalStop) {
+        synchronized (wlSurfaceToPeerMap) {
+            wlSurfaceToPeerMap.values().forEach(peer -> peer.stopKineticScrolling(finalStop));
+        }
+    }
+
+    private static void dispatchHoldBeginEvent(int fingers) {
+        // Invoked from the native code
+        assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
+
+        // Not a final stop: the hold may be the beginning of the next scroll gesture
+        stopKineticScrolling(false);
+    }
+
+    private static void dispatchHoldEndEvent(boolean cancelled) {
+        // Invoked from the native code
+        assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
+
+        if (!cancelled) {
+            stopKineticScrolling(true);
+        }
+    }
+
     private static void dispatchPointerEvent(WLPointerEvent e) {
         // Invoked from the native code
         assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
@@ -517,7 +547,7 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
             }
         }
 
-        final WLComponentPeer peer = newInputState.peerForPointerEvents();
+        final WLWindowPeer peer = newInputState.peerForPointerEvents();
         if (peer == null) {
             // We don't know whom to notify of the event; may happen when
             // the surface has recently disappeared, in which case
@@ -539,6 +569,10 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
         assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
 
         final long timestamp = System.currentTimeMillis();
+
+        if (id == KeyEvent.KEY_PRESSED) {
+            stopKineticScrolling(true);
+        }
 
         setInputState(inputState.updatedFromKeyEvent(serial));
 
