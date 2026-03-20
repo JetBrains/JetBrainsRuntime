@@ -290,7 +290,7 @@ record WLInputState(WLPointerEvent eventWithSurface,
                 final boolean clickedSameSurface
                         = newEventWithSurface.getSurface() == pointerButtonPressedEvent.surface;
                 final boolean clickedQuickly
-                        = (pointerEvent.getTimestamp() - pointerButtonPressedEvent.timestamp)
+                        = (pointerEvent.getButtonTimestamp() - pointerButtonPressedEvent.timestamp)
                         <= WLToolkit.getMulticlickTime();
                 if (clickedSameSurface && clickedQuickly && multiclickMouseDidNotMove(newEventWithPosition)) {
                     clickCount = pointerButtonPressedEvent.clickCount + 1;
@@ -299,7 +299,7 @@ record WLInputState(WLPointerEvent eventWithSurface,
 
             return new PointerButtonEvent(
                     newEventWithSurface.getSurface(),
-                    newEventWithTimestamp.getTimestamp(),
+                    pointerEvent.getButtonTimestamp(),
                     clickCount,
                     pointerEvent.getButtonCode(),
                     newEventWithPosition.getSurfaceX(),
@@ -387,10 +387,10 @@ record WLInputState(WLPointerEvent eventWithSurface,
     /**
      * Which peer mouse pointer events should be delivered to, if any.
      *
-     * @return WLComponentPeer instance corresponding to the Wayland surface that
+     * @return WLWindowPeer instance corresponding to the Wayland surface that
      *         received pointer-related events the last
      */
-    public WLComponentPeer peerForPointerEvents() {
+    public WLWindowPeer peerForPointerEvents() {
         return eventWithSurface != null
                 ? WLToolkit.peerFromSurface(eventWithSurface.getSurface())
                 : null;
@@ -422,7 +422,7 @@ record WLInputState(WLPointerEvent eventWithSurface,
      *          because they are not guaranteed to be based on the midnight of Jan 1, 1970 UTC.
      */
     public long getTimestamp() {
-        return eventWithTimestamp != null ? eventWithTimestamp.getTimestamp() : 0;
+        return eventWithTimestamp != null ? eventWithTimestamp.getLatestTimestamp() : 0;
     }
 
     public int getClickCount() {
