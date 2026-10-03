@@ -591,10 +591,12 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             if (newGC == curGC && newGC.getScale().equals(curScale)) {
                 return;
             }
-            this.graphicsConfiguration = newGC;
         }
         updateGeometry(
-                g -> g.withScale(this.graphicsConfiguration.getScale()),
+                g -> {
+                    this.graphicsConfiguration = newGC;
+                    return g.withScale(newGC.getScale());
+                },
                 GeometryUpdateReason.GRAPHICS_CONFIGURATION_CHANGED);
         performDeferred(() -> {
             final WLGraphicsConfig gc = this.graphicsConfiguration;
@@ -611,10 +613,14 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     void updateSurfaceData() {
         performLocked(() -> {
-            final WLGeometry geometry = this.getGeometry();
-            WLGraphicsConfig gc = (WLGraphicsConfig) getGraphicsConfiguration();
+            final WLGeometry geometry;
+            final WLGraphicsConfig gc;
+            synchronized (getStateLock()) {
+                geometry = this.wlGeometry;
+                gc = this.graphicsConfiguration;
+            }
             SurfaceData.convertTo(WLSurfaceDataExt.class, surfaceData).revalidate(
-                    gc, geometry.pixelWidth(), geometry.pixelHeight(), geometry.scale().display());
+                    gc, geometry.pixelWidth(), geometry.pixelHeight());
 
             shadow.updateSurfaceData(gc);
         });

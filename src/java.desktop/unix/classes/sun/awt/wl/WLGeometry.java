@@ -52,27 +52,35 @@ public record WLGeometry(
         return new Dimension(surfaceWidth, surfaceHeight);
     }
 
+    // The pixel (buffer) size is always derived from the surface size: the buffer has to have exactly
+    // as many pixels as the compositor maps the surface to, otherwise the compositor resamples
+    // the buffer and the picture gets blurry (see WLScale.surfaceToPixelDimension()).
+
     public WLGeometry withScale(WLScale scale) {
+        int surfaceWidth = scale.javaToSurfaceDimension(javaWidth);
+        int surfaceHeight = scale.javaToSurfaceDimension(javaHeight);
         return new WLGeometry(
                 scale,
                 javaWidth,
                 javaHeight,
-                scale.javaToPixelDimension(javaWidth),
-                scale.javaToPixelDimension(javaHeight),
-                scale.javaToSurfaceDimension(javaWidth),
-                scale.javaToSurfaceDimension(javaHeight)
+                scale.surfaceToPixelDimension(surfaceWidth),
+                scale.surfaceToPixelDimension(surfaceHeight),
+                surfaceWidth,
+                surfaceHeight
         );
     }
 
     public WLGeometry withJavaSize(int javaWidth, int javaHeight) {
+        int surfaceWidth = scale.javaToSurfaceDimension(javaWidth);
+        int surfaceHeight = scale.javaToSurfaceDimension(javaHeight);
         return new WLGeometry(
                 scale,
                 javaWidth,
                 javaHeight,
-                scale.javaToPixelDimension(javaWidth),
-                scale.javaToPixelDimension(javaHeight),
-                scale.javaToSurfaceDimension(javaWidth),
-                scale.javaToSurfaceDimension(javaHeight)
+                scale.surfaceToPixelDimension(surfaceWidth),
+                scale.surfaceToPixelDimension(surfaceHeight),
+                surfaceWidth,
+                surfaceHeight
         );
     }
 
@@ -81,8 +89,8 @@ public record WLGeometry(
                 scale,
                 scale.surfaceToJavaDimension(surfaceWidth),
                 scale.surfaceToJavaDimension(surfaceHeight),
-                surfaceWidth * scale.display(),
-                surfaceHeight * scale.display(),
+                scale.surfaceToPixelDimension(surfaceWidth),
+                scale.surfaceToPixelDimension(surfaceHeight),
                 surfaceWidth,
                 surfaceHeight
         );
