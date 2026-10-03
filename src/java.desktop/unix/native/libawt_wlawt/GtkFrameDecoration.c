@@ -32,6 +32,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <dlfcn.h>
 
@@ -461,12 +462,15 @@ static void draw_titlebar_button(GtkFrameDecorationDescr* decor, cairo_surface_t
         icon_width = 16;
         icon_height = 16;
     }
+    // Load the icon at the whole scale not below the fractional one; shown slightly downscaled,
+    // it looks much sharper than a smaller icon upscaled
+    int icon_scale = (int) ceil(scale);
     GtkIconInfo* icon_info = p_gtk_icon_theme_lookup_icon_for_scale(
-        p_gtk_icon_theme_get_default(), icon_name, icon_width, (int) scale, 0);
+        p_gtk_icon_theme_get_default(), icon_name, icon_width, icon_scale, 0);
     p_gtk_style_context_save(button_style);
     p_gtk_style_context_set_state(button_style, style_state);
     GdkPixbuf* icon_pixbuf = p_gtk_icon_info_load_symbolic_for_context(icon_info, button_style, NULL, NULL);
-    cairo_surface_t* icon_surface = p_gdk_cairo_surface_create_from_pixbuf(icon_pixbuf, (int) scale, NULL);
+    cairo_surface_t* icon_surface = p_gdk_cairo_surface_create_from_pixbuf(icon_pixbuf, icon_scale, NULL);
     p_gtk_style_context_restore(button_style);
 
     int width = 0;

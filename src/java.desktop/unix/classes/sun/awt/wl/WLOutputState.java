@@ -72,6 +72,24 @@ public record WLOutputState(
         return new Dimension(dpiX, dpiY);
     }
 
+    /**
+     * Returns a copy of this state with the given surface scale, in 1/120ths
+     * (see {@link WLScale#surfaceNum()}).
+     */
+    WLOutputState withSurfaceScale(int surfaceScaleNum) {
+        double surfaceScale = (double) surfaceScaleNum / WLScale.SCALE_DEN;
+        WLScale newScale = new WLScale(scale.display(), surfaceScaleNum,
+                WLGraphicsEnvironment.effectiveScaleFrom(surfaceScale));
+        return new WLOutputState(
+                name, description, make, model,
+                physicalWidthMm, physicalHeightMm,
+                compositorX, compositorY, compositorWidth, compositorHeight,
+                pixelWidth, pixelHeight,
+                logicalX, logicalY, logicalWidth, logicalHeight,
+                dpiX, dpiY,
+                newScale, refreshMilliHz);
+    }
+
     // Compute device space bounds, the same way as SunGraphicsEnvironment.toDeviceSpaceAbs()
     Rectangle deviceSpaceBounds() {
         return new Rectangle(

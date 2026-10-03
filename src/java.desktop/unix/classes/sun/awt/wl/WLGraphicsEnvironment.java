@@ -43,6 +43,9 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
     private static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLGraphicsEnvironment");
 
     private static final boolean debugScaleEnabled;
+
+    private static final boolean fractionalScaleEnabled =
+            Boolean.parseBoolean(System.getProperty("sun.awt.wl.FractionalScale", "true"));
     private final Dimension totalDisplayBounds = new Dimension();
 
     private final List<WLGraphicsDevice> devices = new ArrayList<>();
@@ -136,15 +139,17 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
     }
 
     private WLGraphicsDevice computePrimaryDevice(List<WLOutput> outputs) {
-        int scale = 0;
+        int scaleNum = 0;
         WLGraphicsDevice result = null;
         for (WLOutput output : outputs) {
             WLGraphicsDevice gd = deviceForOutput(output);
             if (gd == null) {
                 continue;
             }
-            if (gd.getScale().display() > scale) {
-                scale = gd.getScale().display();
+            // The exact scale: the integer one lumps together all the outputs it rounds up from,
+            // such as 150% and 200%
+            if (gd.getScale().surfaceNum() > scaleNum) {
+                scaleNum = gd.getScale().surfaceNum();
                 result = gd;
             }
         }
@@ -349,12 +354,16 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
         }
     }
 
-    static double effectiveScaleFrom(int displayScale) {
-        return debugScaleEnabled ? SunGraphicsEnvironment.getDebugScale() : displayScale;
+    static double effectiveScaleFrom(double surfaceScale) {
+        return debugScaleEnabled ? SunGraphicsEnvironment.getDebugScale() : surfaceScale;
     }
 
     static boolean isDebugScaleEnabled() {
         return debugScaleEnabled;
+    }
+
+    static boolean isFractionalScaleEnabled() {
+        return fractionalScaleEnabled;
     }
 
     public String[][] getHiDPIInfo() {
@@ -374,8 +383,9 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
                 j++;
 
                 info[j][0] = String.format("Display #%d logical scale", i);
-                info[j][1] = String.format("%d (%.2f)", gd.getScale().display(), gc.getScale().effective());
-                info[j][2] = "wl_output scale and effective scale factor";
+                info[j][1] = String.format("%d / %.2f (%.2f)",
+                        gd.getScale().display(), gd.getScale().surface(), gc.getScale().effective());
+                info[j][2] = "wl_output scale, scale applied by the compositor and effective scale factor";
                 j++;
 
                 info[j][0] = String.format("Display #%d real scale", i);

@@ -34,6 +34,7 @@ import sun.java2d.wl.WLSurfaceDataExt;
 import sun.java2d.wl.WLSurfaceSizeListener;
 
 import java.awt.Color;
+import java.awt.geom.AffineTransform;
 
 final class WLShadowImpl implements WLSurfaceSizeListener, WLShadow {
     private WLSubSurface shadowSurface; // protected by AWT lock
@@ -119,7 +120,7 @@ final class WLShadowImpl implements WLSurfaceSizeListener, WLShadow {
 
         needsRepaint = true;
         SurfaceData.convertTo(WLSurfaceDataExt.class, shadowSurfaceData).revalidate(
-                gc, geometry.pixelWidth(), geometry.pixelHeight(), geometry.scale().display());
+                gc, geometry.pixelWidth(), geometry.pixelHeight());
     }
 
     @Override
@@ -136,7 +137,12 @@ final class WLShadowImpl implements WLSurfaceSizeListener, WLShadow {
 
         var g = new SunGraphics2D(shadowSurfaceData, Color.BLACK, new Color(0, true), null);
         try {
-            g.clearRect(0, 0, width, height);
+            // Clear the whole buffer in pixels: at a fractional scale it can be one pixel larger
+            // than the area the painting below covers (see WLComponentPeer.clearWindow())
+            AffineTransform tx = g.getTransform();
+            g.setTransform(new AffineTransform());
+            g.clearRect(0, 0, geometry.pixelWidth(), geometry.pixelHeight());
+            g.setTransform(tx);
             WLShadowImage.forSize(shadowSize, isActive).paintTo(g, width, height);
         } finally {
             g.dispose();
