@@ -28,9 +28,16 @@ package sun.awt.wl;
 
 import sun.awt.SunToolkit;
 import sun.java2d.SurfaceData;
+import sun.util.logging.PlatformLogger;
 
 public class WLMainSurface extends WLSurface {
+    private static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLMainSurface");
+
     private final WLWindowPeer peer;
+
+    // The numerator (in 1/120ths) of the scale the compositor has most recently announced for this surface
+    // with wp_fractional_scale_v1.preferred_scale, or 0 if none has been received (yet). Protected by AWT lock.
+    private int preferredScaleNum;
 
     public WLMainSurface(WLWindowPeer peer) {
         this.peer = peer;
@@ -38,6 +45,58 @@ public class WLMainSurface extends WLSurface {
 
     public WLWindowPeer getPeer() {
         return peer;
+    }
+
+    @Override
+    void notifyEnteredOutput(WLOutput output) {
+        super.notifyEnteredOutput(output);
+        // The compositor may have announced the scale of this surface before the surface entered any output
+        applyPreferredScale();
+    }
+
+    @Override
+    void notifyPreferredScale(int scaleNum) {
+        // Called from native code whenever the compositor announces the scale it applies to this surface
+        assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
+
+        if (log.isLoggable(PlatformLogger.Level.FINE)) {
+            log.fine(String.format("%s: compositor prefers scale %d/%d for %s", this, scaleNum,
+                    WLScale.SCALE_DEN, peer));
+        }
+        preferredScaleNum = scaleNum;
+        applyPreferredScale();
+    }
+
+    /**
+     * Deliver the surface-level announcement of the scale to the right output.
+     */
+    private void applyPreferredScale() {
+        assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
+
+        if (preferredScaleNum == 0) return;
+
+        WLGraphicsDevice currentDevice = ((WLGraphicsConfig) peer.getGraphicsConfiguration()).getDevice();
+        WLOutput currentOutput = currentDevice.getOutput();
+
+        WLOutput outputWithScale = null;
+        for (WLOutput output : getOutputs()) {
+            WLOutputState state = output.getState();
+            if (state == null || !state.scale().isSimilarSurfaceScale(preferredScaleNum)) continue;
+            if (output == currentOutput) {
+                outputWithScale = output;
+                break;
+            }
+            if (outputWithScale == null) {
+                outputWithScale = output;
+            }
+        }
+
+        if (outputWithScale != null) {
+            outputWithScale.setExactSurfaceScale(preferredScaleNum); // Confirms or refines the estimated scale
+        } else if (log.isLoggable(PlatformLogger.Level.FINE)) {
+            log.fine(String.format("%s: no output of %s has the scale %d/%d preferred by the compositor, ignoring",
+                    this, peer, preferredScaleNum, WLScale.SCALE_DEN));
+        }
     }
 
     public void activateByAnotherSurface(long serial, long activatingSurfacePtr) {

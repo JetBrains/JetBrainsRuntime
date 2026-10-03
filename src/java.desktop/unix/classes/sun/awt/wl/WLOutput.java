@@ -51,6 +51,9 @@ public class WLOutput {
     private volatile WLOutputState currentState = null;
     private final PendingState pendingState = new PendingState();
 
+    // Scale announced with wp_fractional_scale_v1.preferred_scale, in 1/120ths; 0 if none yet
+    private volatile int exactScaleNum = 0;
+
     private static native void initIDs();
     private static native void nativeInitialize();
     private static native void nativeDestroy(long nativePtr);
@@ -186,6 +189,7 @@ public class WLOutput {
             log.warning(String.format("Output id=%d: incomplete configuration, update ignored (compositor bug?)", uniqueId));
             return;
         }
+        newState = reconcileExactSurfaceScale(newState);
         currentState = newState;
 
         if (Objects.equals(prevState, currentState)) {
@@ -354,6 +358,55 @@ public class WLOutput {
         pendingState.setDescription(description);
     }
 
+    /**
+     * Sets the exact scale announced by the compositor, replacing the estimated one;
+     * a change propagates like any other output reconfiguration.
+     */
+    void setExactSurfaceScale(int scaleNum) {
+        assert scaleNum > 0 : String.format("Invalid surface scale numerator: %d", scaleNum);
+
+        if (!WLGraphicsEnvironment.isFractionalScaleEnabled()) return;
+
+        exactScaleNum = scaleNum;
+        WLOutputState state = currentState;
+        if (state == null || state.scale().isSameSurfaceScale(scaleNum)) return;
+
+        WLOutputState newState = state.withSurfaceScale(scaleNum);
+        currentState = newState;
+        WLGraphicsEnvironment.getSingleInstance().notifyOutputConfigured(this, newState, state);
+    }
+
+    /**
+     * Keeps the exact announced scale across reconfigurations while it agrees with the estimate;
+     * discards it as outdated otherwise.
+     */
+    private WLOutputState reconcileExactSurfaceScale(WLOutputState state) {
+        int exactNum = exactScaleNum;
+        if (exactNum <= 0) return state;
+        if (state.scale().isSimilarSurfaceScale(exactNum)) {
+            return state.scale().isSameSurfaceScale(exactNum) ? state : state.withSurfaceScale(exactNum);
+        }
+        exactScaleNum = 0;
+        return state;
+    }
+
+    /**
+     * Estimates the surface scale as the pixel to logical size ratio, rounded to 1/120ths;
+     * falls back to the wl_output integer scale when fractional scaling is disabled.
+     */
+    private static int surfaceScaleNumFrom(Dimension pixelSize, Dimension logicalSize, int displayScale) {
+        if (!WLGraphicsEnvironment.isFractionalScaleEnabled()
+                || logicalSize == null || logicalSize.width <= 0 || logicalSize.height <= 0) {
+            return displayScale * WLScale.SCALE_DEN;
+        }
+        // The larger dimension is the least affected by the rounding of the logical size
+        double ratio = pixelSize.width >= pixelSize.height
+                ? (double) pixelSize.width / logicalSize.width
+                : (double) pixelSize.height / logicalSize.height;
+        int num = (int) Math.round(ratio * WLScale.SCALE_DEN);
+        return num > 0 ? num : displayScale * WLScale.SCALE_DEN;
+    }
+
     private static class PendingState {
         private String name = null;
         private String description = null;
@@ -469,6 +522,9 @@ public class WLOutput {
                 );
             }
 
+            int surfaceScaleNum = surfaceScaleNumFrom(pixelSize, logicalSize, this.scale);
+            double surfaceScale = (double) surfaceScaleNum / WLScale.SCALE_DEN;
+
             return new WLOutputState(
                     this.name, this.description, this.make, this.model,
                     physicalSizeMm.width, physicalSizeMm.height,
@@ -478,7 +534,7 @@ public class WLOutput {
                     logicalPosition.x, logicalPosition.y,
                     logicalSize.width, logicalSize.height,
                     dpi.width, dpi.height,
-                    new WLScale(this.scale, WLGraphicsEnvironment.effectiveScaleFrom(this.scale)),
+                    new WLScale(this.scale, surfaceScaleNum, WLGraphicsEnvironment.effectiveScaleFrom(surfaceScale)),
                     this.refreshMilliHz
             );
         }
