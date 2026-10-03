@@ -136,7 +136,7 @@ public abstract class WLGraphicsConfig extends GraphicsConfiguration implements 
     @Override
     public String toString() {
         Rectangle bounds = getBounds();
-        return String.format("%dx%d@(%d, %d) %dx scale", bounds.width, bounds.height, bounds.x, bounds.y, getScale().display());
+        return String.format("%dx%d@(%d, %d) %sx scale", bounds.width, bounds.height, bounds.x, bounds.y, getScale().surface());
     }
 
     private static class WLDefaultBufferCapabilities extends BufferCapabilities {

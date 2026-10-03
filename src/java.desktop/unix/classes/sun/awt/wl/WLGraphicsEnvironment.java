@@ -43,6 +43,15 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
     private static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLGraphicsEnvironment");
 
     private static final boolean debugScaleEnabled;
+
+    /**
+     * Whether to render at the real, possibly fractional, scale of the outputs (150% -> 1.5)
+     * so that the compositor shows the buffers as they are. Otherwise, the integer scale reported
+     * by wl_output (2 for 150%) is used and the compositor resamples the buffers to the real scale,
+     * which blurs the picture. Can be turned off with -Dsun.awt.wl.FractionalScale=false.
+     */
+    private static final boolean fractionalScaleEnabled =
+            Boolean.parseBoolean(System.getProperty("sun.awt.wl.FractionalScale", "true"));
     private final Dimension totalDisplayBounds = new Dimension();
 
     private final List<WLGraphicsDevice> devices = new ArrayList<>();
@@ -349,12 +358,16 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
         }
     }
 
-    static double effectiveScaleFrom(int displayScale) {
-        return debugScaleEnabled ? SunGraphicsEnvironment.getDebugScale() : displayScale;
+    static double effectiveScaleFrom(double surfaceScale) {
+        return debugScaleEnabled ? SunGraphicsEnvironment.getDebugScale() : surfaceScale;
     }
 
     static boolean isDebugScaleEnabled() {
         return debugScaleEnabled;
+    }
+
+    static boolean isFractionalScaleEnabled() {
+        return fractionalScaleEnabled;
     }
 
     public String[][] getHiDPIInfo() {
@@ -374,8 +387,9 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
                 j++;
 
                 info[j][0] = String.format("Display #%d logical scale", i);
-                info[j][1] = String.format("%d (%.2f)", gd.getScale().display(), gc.getScale().effective());
-                info[j][2] = "wl_output scale and effective scale factor";
+                info[j][1] = String.format("%d / %.2f (%.2f)",
+                        gd.getScale().display(), gd.getScale().surface(), gc.getScale().effective());
+                info[j][2] = "wl_output scale, scale applied by the compositor and effective scale factor";
                 j++;
 
                 info[j][0] = String.format("Display #%d real scale", i);

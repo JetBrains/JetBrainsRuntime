@@ -51,6 +51,13 @@ public class WLOutput {
     private volatile WLOutputState currentState = null;
     private final PendingState pendingState = new PendingState();
 
+    /**
+     * The exact scale the compositor applies to the surfaces on this output, as announced with
+     * wp_fractional_scale_v1.preferred_scale for one of the surfaces on it, or 0 if none has been
+     * announced. Takes precedence over the scale estimated from the output's sizes.
+     */
+    private volatile double exactSurfaceScale = 0;
+
     private static native void initIDs();
     private static native void nativeInitialize();
     private static native void nativeDestroy(long nativePtr);
@@ -186,6 +193,7 @@ public class WLOutput {
             log.warning(String.format("Output id=%d: incomplete configuration, update ignored (compositor bug?)", uniqueId));
             return;
         }
+        newState = reconcileExactSurfaceScale(newState);
         currentState = newState;
 
         if (Objects.equals(prevState, currentState)) {
@@ -354,6 +362,62 @@ public class WLOutput {
         pendingState.setDescription(description);
     }
 
+    /**
+     * Sets the scale the compositor has announced (wp_fractional_scale_v1.preferred_scale) for a surface
+     * on this output. It is exact and therefore takes precedence over the scale estimated from the output's
+     * sizes. If the scale differs from the current one, the graphics devices and configurations get updated
+     * and the windows notified, exactly as for any other change of the output's configuration.
+     */
+    void setExactSurfaceScale(double scale) {
+        assert scale > 0 : String.format("Invalid surface scale: %f", scale);
+
+        if (!WLGraphicsEnvironment.isFractionalScaleEnabled()) return;
+
+        exactSurfaceScale = scale;
+        WLOutputState state = currentState;
+        if (state == null || state.scale().isSameSurfaceScale(scale)) return;
+
+        WLOutputState newState = state.withSurfaceScale(scale);
+        currentState = newState;
+        WLGraphicsEnvironment.getSingleInstance().notifyOutputConfigured(this, newState, state);
+    }
+
+    /**
+     * Replaces the estimated surface scale in the given state with the exact one announced by
+     * the compositor, if any, provided the two agree within the error of the estimate. If they don't,
+     * the output's scale has really changed and the announcement is outdated, so it is discarded.
+     */
+    private WLOutputState reconcileExactSurfaceScale(WLOutputState state) {
+        double exactScale = exactSurfaceScale;
+        if (exactScale <= 0) return state;
+        if (state.scale().isSimilarSurfaceScale(exactScale)) {
+            return state.scale().isSameSurfaceScale(exactScale) ? state : state.withSurfaceScale(exactScale);
+        }
+        exactSurfaceScale = 0;
+        return state;
+    }
+
+    /**
+     * Estimates the scale the compositor applies to the surfaces on an output of the given pixel
+     * and logical sizes, i.e. the ratio of the two. As the logical size is an integer, the ratio is only
+     * approximate and gets rounded to the granularity of wp_fractional_scale_v1 (1/120):
+     * 3840 / 2560 = 1.5 for an output at 150%, 1920 / 1097 = 1.7502 -> 210 / 120 = 1.75 for one at 175%.
+     * The compositor may later announce the exact scale (see {@link #setExactSurfaceScale(double)}).
+     * Falls back to the integer scale reported by wl_output when fractional scaling is disabled.
+     */
+    private static double surfaceScaleFrom(Dimension pixelSize, Dimension logicalSize, int displayScale) {
+        if (!WLGraphicsEnvironment.isFractionalScaleEnabled()
+                || logicalSize == null || logicalSize.width <= 0 || logicalSize.height <= 0) {
+            return displayScale;
+        }
+        // The larger dimension is the least affected by the rounding of the logical size
+        double ratio = pixelSize.width >= pixelSize.height
+                ? (double) pixelSize.width / logicalSize.width
+                : (double) pixelSize.height / logicalSize.height;
+        long numerator = Math.round(ratio * WLScale.FRACTIONAL_SCALE_DENOMINATOR);
+        return numerator > 0 ? (double) numerator / WLScale.FRACTIONAL_SCALE_DENOMINATOR : displayScale;
+    }
+
     private static class PendingState {
         private String name = null;
         private String description = null;
@@ -469,6 +533,8 @@ public class WLOutput {
                 );
             }
 
+            double surfaceScale = surfaceScaleFrom(pixelSize, logicalSize, this.scale);
+
             return new WLOutputState(
                     this.name, this.description, this.make, this.model,
                     physicalSizeMm.width, physicalSizeMm.height,
@@ -478,7 +544,7 @@ public class WLOutput {
                     logicalPosition.x, logicalPosition.y,
                     logicalSize.width, logicalSize.height,
                     dpi.width, dpi.height,
-                    new WLScale(this.scale, WLGraphicsEnvironment.effectiveScaleFrom(this.scale)),
+                    new WLScale(this.scale, surfaceScale, WLGraphicsEnvironment.effectiveScaleFrom(surfaceScale)),
                     this.refreshMilliHz
             );
         }

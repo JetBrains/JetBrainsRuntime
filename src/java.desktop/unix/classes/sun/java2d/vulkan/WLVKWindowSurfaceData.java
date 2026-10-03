@@ -52,6 +52,7 @@ public class WLVKWindowSurfaceData extends VKSurfaceData
         super(gc.getFormat(), peer.getColorModel().getTransparency(), WINDOW);
         this.target = peer.getTarget();
         this.sizeListener = peer;
+        this.scale = gc.getFractionalScale();
         final WLGeometry geometry = peer.getGeometry();
         this.width = geometry.pixelWidth();
         this.height = geometry.pixelHeight();
@@ -67,6 +68,7 @@ public class WLVKWindowSurfaceData extends VKSurfaceData
         super(gc.getFormat(), gc.getColorModel().getTransparency(), WINDOW);
         this.target = null;
         this.sizeListener = sizeListener;
+        this.scale = gc.getFractionalScale();
         revalidate(gc);
         this.width = width;
         this.height = height;
@@ -102,10 +104,12 @@ public class WLVKWindowSurfaceData extends VKSurfaceData
     }
 
     @Override
-    public void revalidate(GraphicsConfiguration gc, int width, int height, int scale) {
+    public void revalidate(GraphicsConfiguration gc, int width, int height) {
+        // The scale must agree with gc.getDefaultTransform(), which is what Java2D renders with;
+        // it is fractional on outputs with a fractional scale (see WLScale.surface()).
         this.width = width;
         this.height = height;
-        this.scale = scale;
+        this.scale = ((VKGraphicsConfig) gc).getFractionalScale();
         revalidate((VKGraphicsConfig) gc);
         configure();
     }

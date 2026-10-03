@@ -119,7 +119,7 @@ final class WLShadowImpl implements WLSurfaceSizeListener, WLShadow {
 
         needsRepaint = true;
         SurfaceData.convertTo(WLSurfaceDataExt.class, shadowSurfaceData).revalidate(
-                gc, geometry.pixelWidth(), geometry.pixelHeight(), geometry.scale().display());
+                gc, geometry.pixelWidth(), geometry.pixelHeight());
     }
 
     @Override

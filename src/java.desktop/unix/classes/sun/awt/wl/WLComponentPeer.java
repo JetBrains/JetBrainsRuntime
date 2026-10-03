@@ -614,7 +614,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             final WLGeometry geometry = this.getGeometry();
             WLGraphicsConfig gc = (WLGraphicsConfig) getGraphicsConfiguration();
             SurfaceData.convertTo(WLSurfaceDataExt.class, surfaceData).revalidate(
-                    gc, geometry.pixelWidth(), geometry.pixelHeight(), geometry.scale().display());
+                    gc, geometry.pixelWidth(), geometry.pixelHeight());
 
             shadow.updateSurfaceData(gc);
         });
