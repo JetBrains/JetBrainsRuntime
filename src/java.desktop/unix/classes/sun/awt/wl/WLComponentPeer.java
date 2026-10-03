@@ -60,6 +60,8 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Frame;
 import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.geom.AffineTransform;
 import java.awt.GraphicsConfiguration;
 import java.awt.Image;
 import java.awt.Point;
@@ -591,10 +593,12 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             if (newGC == curGC && newGC.getScale().equals(curScale)) {
                 return;
             }
-            this.graphicsConfiguration = newGC;
         }
         updateGeometry(
-                g -> g.withScale(this.graphicsConfiguration.getScale()),
+                g -> {
+                    this.graphicsConfiguration = newGC;
+                    return g.withScale(newGC.getScale());
+                },
                 GeometryUpdateReason.GRAPHICS_CONFIGURATION_CHANGED);
         performDeferred(() -> {
             final WLGraphicsConfig gc = this.graphicsConfiguration;
@@ -611,10 +615,14 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     void updateSurfaceData() {
         performLocked(() -> {
-            final WLGeometry geometry = this.getGeometry();
-            WLGraphicsConfig gc = (WLGraphicsConfig) getGraphicsConfiguration();
+            final WLGeometry geometry;
+            final WLGraphicsConfig gc;
+            synchronized (getStateLock()) {
+                geometry = this.wlGeometry;
+                gc = this.graphicsConfiguration;
+            }
             SurfaceData.convertTo(WLSurfaceDataExt.class, surfaceData).revalidate(
-                    gc, geometry.pixelWidth(), geometry.pixelHeight(), geometry.scale().display());
+                    gc, geometry.pixelWidth(), geometry.pixelHeight());
 
             shadow.updateSurfaceData(gc);
         });
@@ -627,9 +635,13 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     private void clearWindow() {
         final WLGeometry geometry = this.getGeometry();
-        var g = getGraphics(surfaceData, null, background, null);
+        var g = (Graphics2D) getGraphics(surfaceData, null, background, null);
         try {
-            g.clearRect(0, 0, geometry.javaWidth(), geometry.javaHeight());
+            // At a fractional scale the buffer can be one pixel larger than the area rendering covers
+            // (the buffer size rounds halfway away from zero, rendering rounds halfway down),
+            // so clear the whole buffer in pixels lest its last row/column stay stale
+            g.setTransform(new AffineTransform());
+            g.clearRect(0, 0, geometry.pixelWidth(), geometry.pixelHeight());
         } finally {
             g.dispose();
         }
