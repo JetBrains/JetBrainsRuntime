@@ -17,6 +17,7 @@ java/awt/event/KeyEvent/ExtendedModifiersTest/ExtendedModifiersTest.java JBR-629
 java/awt/event/KeyEvent/KeyMaskTest/KeyMaskTest.java JBR-6292 windows-all
 java/awt/event/MouseEvent/FrameMouseEventAbsoluteCoordsTest/FrameMouseEventAbsoluteCoordsTest.java 8238720,JBR-6095 windows-all,linux-all
 java/awt/FileDialog/8017487/bug8017487.java JBR-8144 windows-all
+java/awt/Focus/OwnedWindowFocusIMECrashTest/OwnedWindowFocusIMECrashTest.java JBR-10871 windows-aarch64
 java/awt/Focus/SimpleWindowActivationTest/SimpleWindowActivationTest.java JBR-6089 windows-all
 java/awt/Focus/WindowUpdateFocusabilityTest/WindowUpdateFocusabilityTest.java JBR-6090 windows-all
 java/awt/Frame/DisabledParentOfToplevel.java JBR-8818 windows-x64
@@ -115,6 +116,7 @@ java/awt/BasicStroke/DashZeroWidth.java nobug generic-all
 java/awt/Checkbox/CheckboxCheckerScalingTest.java nobug generic-all
 java/awt/Checkbox/CheckboxIndicatorSizeTest.java nobug generic-all
 java/awt/Component/SetComponentsBounds/SetComponentsBounds.java nobug generic-all
+java/awt/Dialog/ModalDialogOnNonEdt.java JBR-10870 windows-aarch64
 java/awt/Dialog/SiblingChildOrder/SiblingChildOrderTest.java nobug generic-all
 java/awt/dnd/DnDCursorCrashTest.java 8242805,JBR-7966 macosx-all,windows-all,linux-aarch64
 java/awt/Frame/MaximizedToOppositeScreen/MaximizedToOppositeScreenBig.java nobug generic-all
