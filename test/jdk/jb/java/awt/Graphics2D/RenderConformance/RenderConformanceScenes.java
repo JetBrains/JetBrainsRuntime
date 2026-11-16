@@ -55,7 +55,10 @@ import java.awt.image.WritableRaster;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The scenes of the render conformance test: what each one draws and how closely a backend has to match its golden.
@@ -75,7 +78,16 @@ final class RenderConformanceScenes {
                  DASHED, FILL_PATH, TEXT_GRAY, TEXT_LCD, TEXT_NOAA, IMAGE, IMAGE_SCALED, IMAGE_ROT, COPY_AREA, CLEAR_RECT,
                  STROKE_RECT_W4, TEXT_LCD_HBGR, TEXT_LCD_VRGB, TEXT_LCD_VBGR, TEXT_LCD_FRACTIONAL, TEXT_GRAY_FRACTIONAL,
                  TEXT_LARGE, TEXT_COLOR, IMAGE_FORMATS, IMAGE_BACKGROUND, IMAGE_SCALED_BILINEAR, IMAGE_ROT_BILINEAR,
-                 IMAGE_ROT_BICUBIC, IMAGE_VOLATILE }
+                 IMAGE_ROT_BICUBIC, IMAGE_VOLATILE,
+                 // the stroke routes of curves only (CURVE_STROKE_SHAPES), on the strokes sheet
+                 DRAW_CIRCLE_W1, DRAW_RRECT_W1, DRAW_ELLIPSE_W1, DRAW_OVAL_ODD_W2, DRAW_RRECT_ODD_ARC_W2,
+                 DRAW_CIRCLE_FRACTIONAL_W1 }
+    /** Thin strokes of circular and elliptical curves (one snapped elliptical), normalized strokes of odd sizes and arcs. */
+    private static final Set<Shape> CURVE_STROKE_SHAPES = EnumSet.of(Shape.DRAW_CIRCLE_W1, Shape.DRAW_RRECT_W1,
+            Shape.DRAW_ELLIPSE_W1, Shape.DRAW_OVAL_ODD_W2, Shape.DRAW_RRECT_ODD_ARC_W2, Shape.DRAW_CIRCLE_FRACTIONAL_W1);
+    /** The shapes every sheet's loops draw. */
+    private static final Shape[] SHAPES =
+            Arrays.stream(Shape.values()).filter(shape -> !CURVE_STROKE_SHAPES.contains(shape)).toArray(Shape[]::new);
     enum Composite { SRC_OVER, ALPHA50, SRC, XOR, CLEAR, SRC_IN,
                      DST, DST_OVER, SRC_OUT, DST_IN, DST_OUT, SRC_ATOP, DST_ATOP, XOR_RULE, SRC_ALPHA50, CUSTOM }
     enum Transform { ID, TRANSLATE_HALF, SCALE_2, SCALE_1_5, ROTATE_30, SHEAR }
@@ -183,7 +195,7 @@ final class RenderConformanceScenes {
         // every paint x every shape, AA off and on, with the default stroke control (normalization); the shapes
         // that do not draw with the paint once
         for (Paint paint : Paint.values()) {
-            for (Shape shape : Shape.values()) {
+            for (Shape shape : SHAPES) {
                 if (!drawsWithPaint(shape) && paint != Paint.SOLID) {
                     continue;
                 }
@@ -195,10 +207,28 @@ final class RenderConformanceScenes {
         }
         // the AA shapes with pure strokes: geometry as specified, unnormalized
         for (Paint paint : new Paint[] {Paint.SOLID, Paint.SOLID_A50}) {
-            for (Shape shape : Shape.values()) {
+            for (Shape shape : SHAPES) {
                 if (antialiasingApplies(shape)) {
                     add(scenes, "pure:" + paint + "/" + shape + "/AA", Sheet.STROKES, paint, shape, Composite.SRC_OVER,
                         Transform.ID, Clip.NONE, true, true);
+                }
+            }
+        }
+        // and rotated or sheared, where normalization would snap the end points of a path no longer axis-aligned
+        for (Transform transform : new Transform[] {Transform.ROTATE_30, Transform.SHEAR}) {
+            for (Shape shape : SHAPES) {
+                if (antialiasingApplies(shape)) {
+                    add(scenes, "pure:" + transform + "/" + shape + "/AA", Sheet.STROKES, Paint.SOLID, shape,
+                        Composite.SRC_OVER, transform, Clip.NONE, true, true);
+                }
+            }
+        }
+        // the stroke routes of curves, normalized and pure, at whole and fractional scales
+        for (Transform transform : new Transform[] {Transform.ID, Transform.SCALE_1_5, Transform.SCALE_2}) {
+            for (Shape shape : CURVE_STROKE_SHAPES) {
+                for (boolean pureStroke : new boolean[] {false, true}) {
+                    add(scenes, "curves:" + transform + "/" + shape + (pureStroke ? "/PURE" : "") + "/AA", Sheet.STROKES,
+                        Paint.SOLID, shape, Composite.SRC_OVER, transform, Clip.NONE, true, pureStroke);
                 }
             }
         }
@@ -207,7 +237,7 @@ final class RenderConformanceScenes {
             if (composite == Composite.SRC_OVER) {
                 continue;
             }
-            for (Shape shape : Shape.values()) {
+            for (Shape shape : SHAPES) {
                 for (boolean antialiased : new boolean[] {false, true}) {
                     add(scenes, "comp:" + composite + "/" + shape + (antialiased ? "/AA" : ""), Sheet.COMPOSITES,
                         Paint.SOLID_A50, shape, composite, Transform.ID, Clip.NONE, antialiased, false);
@@ -223,7 +253,7 @@ final class RenderConformanceScenes {
         }
         // on a translucent surface: composites x shapes (translucent solid), AA off and on, and x paints (an AA oval)
         for (Composite composite : Composite.values()) {
-            for (Shape shape : Shape.values()) {
+            for (Shape shape : SHAPES) {
                 for (boolean antialiased : new boolean[] {false, true}) {
                     add(scenes, "translucent:" + composite + "/" + shape + (antialiased ? "/AA" : ""), Sheet.TRANSLUCENT,
                         Paint.SOLID_A50, shape, composite, Transform.ID, Clip.NONE, antialiased, false);
@@ -239,7 +269,7 @@ final class RenderConformanceScenes {
             if (transform == Transform.ID) {
                 continue;
             }
-            for (Shape shape : Shape.values()) {
+            for (Shape shape : SHAPES) {
                 if (shape == Shape.COPY_AREA && transform != Transform.TRANSLATE_HALF) {
                     continue;   // Java2D: "transformed copyArea not implemented"
                 }
@@ -258,7 +288,7 @@ final class RenderConformanceScenes {
             if (clip == Clip.NONE) {
                 continue;
             }
-            for (Shape shape : Shape.values()) {
+            for (Shape shape : SHAPES) {
                 for (boolean antialiased : new boolean[] {false, true}) {
                     add(scenes, "clip:" + clip + "/" + shape + (antialiased ? "/AA" : ""), Sheet.CLIPS, Paint.SOLID,
                         shape, Composite.SRC_OVER, Transform.ID, clip, antialiased, false);
@@ -302,8 +332,18 @@ final class RenderConformanceScenes {
     // the budget covers the whole pixels a liberty moves, the allowances the levels it changes.
     /** Opaque geometry and colors: a level for translucent colors near a level's midpoint. */
     private static final Tolerance BASELINE = new Tolerance("baseline", 1, 1, 0, false);
-    /** AA coverage: Marlin's tiles vs analytic parallelograms, the corners of AA rectangle outlines. */
-    private static final Tolerance AA_EDGE = new Tolerance("aa-edge", 8, 64, 0, false);
+    /**
+     * AA coverage: Marlin's tiles vs analytic parallelograms and shapes, the corners of AA rectangle outlines.
+     * Marlin samples 8 sub-rows per pixel, so along a nearly horizontal edge its coverage moves in steps of 32
+     * levels, and exact coverage lands up to 16 levels off; such an edge is too shallow for the edge test.
+     */
+    private static final Tolerance AA_EDGE = new Tolerance("aa-edge", 16, 64, 0, false);
+    /**
+     * Normalized strokes of curves: the loops snap each end point of the path to a pixel center and move the
+     * control points along, so where a curve's two end points snap unevenly (odd sizes and arcs, fractional scales)
+     * its outline is skewed by up to half a pixel; analytic shapes snap their bounds alike and keep the curve's form.
+     */
+    private static final Tolerance NORMALIZED_CURVES = new Tolerance("normalized-curves", 16, 64, 64, false);
     /** Text: the LCD blend and glyph coverage at the glyphs' edges. */
     private static final Tolerance TEXT = new Tolerance("text", 8, 64, 32, false);
     /** 1-pixel lines: where a line passes half-way between two pixel centers, the rasterizer picks one. */
@@ -328,6 +368,11 @@ final class RenderConformanceScenes {
      * last pixel varies between runs. The software run's only allowance.
      */
     private static final Tolerance LCD_SHIFT_OVERREAD = new Tolerance("lcd-shift-overread", 0, 255, 4, false);
+
+    /** Whether `shape` strokes an oval or a round rectangle. */
+    private static boolean strokesCurve(Shape shape) {
+        return shape == Shape.DRAW_OVAL || shape == Shape.DRAW_RRECT_W3 || CURVE_STROKE_SHAPES.contains(shape);
+    }
 
     /** The tolerance the software loops get for `scene`, against goldens of their own output. */
     static Tolerance softwareTolerance(Scene scene) {
@@ -357,6 +402,10 @@ final class RenderConformanceScenes {
         }
         if (scene.paint == Paint.LIN_ALPHA) {
             return TRANSLUCENT_STOPS;
+        }
+        boolean axisAligned = scene.transform != Transform.ROTATE_30 && scene.transform != Transform.SHEAR;
+        if (scene.antialiased && !scene.pureStroke && axisAligned && strokesCurve(scene.shape)) {
+            return NORMALIZED_CURVES;
         }
         if (scene.antialiased) {
             return AA_EDGE;
@@ -618,6 +667,19 @@ final class RenderConformanceScenes {
             case DRAW_RRECT_W3 -> {
                 graphics.setStroke(new BasicStroke(3f));
                 graphics.draw(new RoundRectangle2D.Float(8, 8, 48, 48, 16, 16));
+            }
+            case DRAW_CIRCLE_W1 -> graphics.draw(new Ellipse2D.Float(12, 12, 40, 40));
+            case DRAW_RRECT_W1 -> graphics.draw(new RoundRectangle2D.Float(8, 14, 48, 36, 12, 12));
+            case DRAW_ELLIPSE_W1 -> graphics.draw(new Ellipse2D.Float(8, 14, 48, 36));
+            // normalization snaps its bounds to 40 x 41 device pixels: no longer a circle
+            case DRAW_CIRCLE_FRACTIONAL_W1 -> graphics.draw(new Ellipse2D.Float(12, 11.6f, 40.5f, 40.5f));
+            case DRAW_OVAL_ODD_W2 -> {
+                graphics.setStroke(new BasicStroke(2f));
+                graphics.draw(new Ellipse2D.Float(9, 13, 45, 37));
+            }
+            case DRAW_RRECT_ODD_ARC_W2 -> {
+                graphics.setStroke(new BasicStroke(2f));
+                graphics.draw(new RoundRectangle2D.Float(8, 12, 48, 40, 13, 13));
             }
             case STROKE_W5 -> {
                 graphics.setStroke(new BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
