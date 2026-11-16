@@ -40,6 +40,11 @@ import sun.util.logging.PlatformLogger;
  *     other pipelines' verbose switches report ({@code sun.java2d.d3d=True},
  *     {@code sun.java2d.opengl=True}, {@code sun.java2d.metal=True}): diagnostics the user
  *     asked for, not errors, so that they leave stderr to what went wrong.</li>
+ * <li>{@code sun.java2d.skia.shapes=analytic|marlin}: antialiased shapes drawn
+ *     by Skia's analytic rasterizer with Marlin's coverage masks for general
+ *     paths (default), or every shape through Marlin's masks as the other
+ *     pipelines do (the fallback for a rendering difference); any other value
+ *     warns as the backend starts, and keeps the default.</li>
  * </ul>
  * <p>
  * The backend starts on the first call of {@link #isSkiaEnabled} or {@link #runningOn()},
@@ -56,6 +61,12 @@ public final class SKEnvironment {
 
     private static final boolean REQUESTED = "true".equalsIgnoreCase(System.getProperty("sun.java2d.skia"));
     private static final boolean VERBOSE = Boolean.getBoolean("sun.java2d.skia.verbose");
+
+    /** {@code analytic} (the default) or {@code marlin}: how antialiased shapes are rasterized. */
+    private static final String SHAPES = System.getProperty("sun.java2d.skia.shapes");
+
+    /** Whether every antialiased shape takes Marlin's masks ({@link #SHAPES}): decided as the backend starts. */
+    private static volatile boolean marlinShapes;
 
     /**
      * The side of the backend's glyph cache textures in texels: the backend's default (1024,
@@ -123,6 +134,14 @@ public final class SKEnvironment {
         return runningOn;
     }
 
+    /**
+     * Whether the shapes Skia renders analytically are rasterized by Skia, Marlin's masks
+     * drawing the rest ({@code analytic}), instead of Marlin's masks for every shape.
+     */
+    public static boolean rasterizesShapes() {
+        return !marlinShapes;
+    }
+
     private static synchronized void startOnce() {
         if (startAttempted) {
             return;
@@ -145,6 +164,7 @@ public final class SKEnvironment {
     private static String start() {
         String startedOn = null;
         try {
+            marlinShapes = marlinShapes();
             if (loadLibrary()) {
                 // before the start: the API creates its device as it starts, and the device takes
                 // the configuration then
@@ -158,7 +178,7 @@ public final class SKEnvironment {
         }
         if (VERBOSE || log.isLoggable(PlatformLogger.Level.FINE)) {
             report("Skia rendering enabled: " + (startedOn != null
-                    ? "YES (" + startedOn + ")"
+                    ? "YES (" + startedOn + ", shapes: " + (marlinShapes ? "marlin" : "analytic") + ")"
                     : "NO"));
         }
         return startedOn;
@@ -203,6 +223,18 @@ public final class SKEnvironment {
 
     /** Hands the configuration to the native backend before any context exists. */
     private static native void configureNative(int glyphCacheTexels, boolean softwareAdapter, int dawnPresentMode);
+
+    /** Whether {@link #SHAPES} names {@code marlin}; {@code analytic} without it, or for a value it does not know. */
+    private static boolean marlinShapes() {
+        if (SHAPES == null || SHAPES.equalsIgnoreCase("analytic")) {
+            return false;
+        }
+        if (SHAPES.equalsIgnoreCase("marlin")) {
+            return true;
+        }
+        warn("sun.java2d.skia.shapes=" + SHAPES + " is neither analytic nor marlin: analytic applies");
+        return false;
+    }
 
     /** The value of SKConfiguration::DawnPresentMode that {@link #DAWN_PRESENT_MODE} names: the default (0) without one. */
     private static int dawnPresentMode() {
