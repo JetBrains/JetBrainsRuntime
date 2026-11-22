@@ -52,6 +52,7 @@ function do_configure {
     $DISABLE_WARNINGS_AS_ERRORS \
     $STATIC_CONF_ARGS \
     $REPRODUCIBLE_BUILD_OPTS \
+    $WITH_EXTERNAL_SYMBOLS_IN_BUNDLES \
     || do_exit $?
 }
 
@@ -70,6 +71,8 @@ function create_image_bundle {
   ${BUILD_JDK}/bin/jlink \
     --module-path $__modules_path --no-man-pages --compress=2 \
     --add-modules $__modules --output $__root_dir || do_exit $?
+
+  [ "$bundle_type" == "fd" ] &&  [ -d "$IMAGES_DIR/symbols/bin" ] && cp -r $IMAGES_DIR/symbols/bin "$JSDK"
 
   grep -v "^JAVA_VERSION" "$JSDK"/release | grep -v "^MODULES" >> $__root_dir/release
   if [ "$__arch_name" == "$JBRSDK_BUNDLE" ]; then
