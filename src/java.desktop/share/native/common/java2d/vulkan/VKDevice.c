@@ -145,7 +145,14 @@ void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceK
         .pNext = pNext
     };
     vk->vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures2);
-    VkPhysicalDeviceProperties2 deviceProperties2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+
+    VkPhysicalDeviceDriverProperties driverProperties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+    };
+    VkPhysicalDeviceProperties2 deviceProperties2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &driverProperties,
+    };
     vk->vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
 
     bool hasSwapchainMaintenance1 =
@@ -204,13 +211,6 @@ void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceK
     // Check features.
     VKNamedEntry_LogFound(layers);
     VKNamedEntry_LogFound(extensions);
-
-    J2dRlsTraceLn(J2D_TRACE_INFO, "    presentable = %s", (caps & CAP_PRESENTABLE_BIT) ? "true" : "false");
-    if (!(caps & CAP_PRESENTABLE_BIT)) {
-        VK_KHR_SWAPCHAIN_EXTENSION.found = NULL;
-        VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION.found = NULL;
-        hasSwapchainMaintenance1 = false;
-    }
 
     J2dRlsTraceLn(J2D_TRACE_INFO, "    logicOp = %s", deviceFeatures2.features.logicOp ? "true" : "false");
     if (deviceFeatures2.features.logicOp) caps |= sun_java2d_vulkan_VKGPU_CAP_LOGIC_OP_BIT;
@@ -277,6 +277,25 @@ void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceK
         if ((formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
             J2dRlsTraceLn(J2D_TRACE_INFO, "        %s", "VK_FORMAT_S8_UINT (stencil)");
         } else ARRAY_PUSH_BACK(errors) = "VK_FORMAT_S8_UINT not supported";
+    }
+
+    // https://gitlab.freedesktop.org/mesa/mesa/-/work_items/16984
+    // As a workaround, disable presentation on Intel + Mesa from 26.3.0-devel (reported as 26.2.99) to 26.3.2 inclusive.
+    if (!(vk->quirks & sun_java2d_vulkan_VKEnv_Options_QUIRK_DISABLE_MESA_BUG16984_DETECTION) &&
+        errors.size == 0 &&
+        driverProperties.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA &&
+        deviceProperties2.properties.driverVersion >= VK_MAKE_VERSION(26, 2, 99) &&
+        deviceProperties2.properties.driverVersion <= VK_MAKE_VERSION(26, 3, 2) &&
+        (caps & CAP_PRESENTABLE_BIT)) {
+        caps &= ~CAP_PRESENTABLE_BIT;
+        J2dRlsTraceLn(J2D_TRACE_INFO, "    [potentially affected by Mesa bug #16984, disabling presentation for this device. Provide -Dsun.java2d.vulkan.quirk.disableMesaBug16984Detection=true to enable anyway]");
+    }
+
+    J2dRlsTraceLn(J2D_TRACE_INFO, "    presentable = %s", (caps & CAP_PRESENTABLE_BIT) ? "true" : "false");
+    if (!(caps & CAP_PRESENTABLE_BIT)) {
+        VK_KHR_SWAPCHAIN_EXTENSION.found = NULL;
+        VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION.found = NULL;
+        hasSwapchainMaintenance1 = false;
     }
 
     // Check found errors.
