@@ -85,7 +85,7 @@ private:
   // true if vmClasses::*_klass is redefined
   bool _vm_class_redefined;
 
-  // (DCEVM) Enhanced class redefinition, affected klasses contain all classes which should be redefined
+  // Enhanced class redefinition, affected klasses contain all classes which should be redefined
   // either because of redefine, class hierarchy or interface change
   GrowableArray<Klass*>*      _affected_klasses;
 
@@ -93,7 +93,7 @@ private:
 
   SymbolSet*                  _removed_interfaces;
 
-  // (DCEVM) ZGC: true if the ZGC driver lock is held from doit_prologue() to doit_epilogue()
+  // ZGC: true if the ZGC driver lock is held from doit_prologue() to doit_epilogue()
   bool                        _zgc_driver_locked;
 
   // Performance measurement support. These timers do not cover all
@@ -167,7 +167,7 @@ private:
 
   void dump_methods();
 
-  // (DCEVM) ZGC support: only redefinitions with unchanged instance layout are supported.
+  // ZGC support: only redefinitions with unchanged instance layout are supported.
   jvmtiError check_zgc_supported_redefinition();
   void lock_zgc_driver();
   void unlock_zgc_driver();
@@ -198,5 +198,16 @@ private:
   // Modifiable test must be shared between IsModifiableClass query
   // and redefine implementation
   static bool is_modifiable_class(oop klass_mirror);
+
+#if INCLUDE_ZGC
+ private:
+  // ZGC major collection running / redefinitions waiting for its end, protected by ZGCEnhancedRedefinition_lock
+  static bool _zgc_major_in_progress;
+  static int  _zgc_redefinitions_waiting;
+ public:
+  static void zgc_major_begin();
+  static void zgc_major_end();
+#endif
 };
+
 #endif // SHARE_VM_PRIMS_JVMTIREDEFINECLASSES2_HPP

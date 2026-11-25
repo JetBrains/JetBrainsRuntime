@@ -259,7 +259,7 @@ static bool has_same_instance_layout(InstanceKlass* old_ik, InstanceKlass* new_i
   return old_layout.equals(new_layout);
 }
 
-// (DCEVM) ZGC has no stop-the-world compacting collection, so instances can't be resized or
+// ZGC has no stop-the-world compacting collection, so instances can't be resized or
 // re-laid out. Only redefinitions that keep the instance layout (field offsets, names and
 // signatures, and so the oop maps) of all affected classes are supported. Static fields live
 // in the new mirror and may change freely.
@@ -279,16 +279,23 @@ jvmtiError VM_EnhancedRedefineClasses::check_zgc_supported_redefinition() {
   return JVMTI_ERROR_NONE;
 }
 
-// (DCEVM) Block ZGC cycles from doit_prologue() until doit_epilogue(). The driver lock is held for the
-// whole young collection, so the heap walk in doit() never runs in the middle of a young cycle.
-// Note: the old generation runs most of its phases (mark, relocate) without this lock; the heap walk
-// therefore must use proper ZGC barriers.
+// Block ZGC cycles from doit_prologue() until doit_epilogue().
+// ZGCEnhancedRedefinition_lock excludes major collections (discovered References are not
+// reachable from roots), the driver lock excludes young collections.
 void VM_EnhancedRedefineClasses::lock_zgc_driver() {
 #if INCLUDE_ZGC
   if (UseZGC && !_zgc_driver_locked) {
-    // Wait in blocked state, a running GC cycle may need a safepoint to finish.
-    ThreadBlockInVM tbivm(JavaThread::current());
-    ZDriver::lock();
+    ZGCEnhancedRedefinition_lock->lock();
+    _zgc_redefinitions_waiting++;
+    while (_zgc_major_in_progress) {
+      ZGCEnhancedRedefinition_lock->wait();
+    }
+    _zgc_redefinitions_waiting--;
+    {
+      // Wait in blocked state, a running GC cycle may need a safepoint to finish.
+      ThreadBlockInVM tbivm(JavaThread::current());
+      ZDriver::lock();
+    }
     _zgc_driver_locked = true;
   }
 #endif
@@ -298,10 +305,34 @@ void VM_EnhancedRedefineClasses::unlock_zgc_driver() {
 #if INCLUDE_ZGC
   if (_zgc_driver_locked) {
     ZDriver::unlock();
+    // Wake up a major collection waiting for this redefinition, see zgc_major_begin().
+    ZGCEnhancedRedefinition_lock->notify_all();
+    ZGCEnhancedRedefinition_lock->unlock();
     _zgc_driver_locked = false;
   }
 #endif
 }
+
+#if INCLUDE_ZGC
+bool VM_EnhancedRedefineClasses::_zgc_major_in_progress = false;
+int  VM_EnhancedRedefineClasses::_zgc_redefinitions_waiting = 0;
+
+// Called by ZDriverMajor::run_thread() around each major collection. The lock can't be held
+// for the whole collection (rank conflict with ClassLoaderDataGraph_lock), waiting redefinitions go first.
+void VM_EnhancedRedefineClasses::zgc_major_begin() {
+  MonitorLocker ml(ZGCEnhancedRedefinition_lock, Mutex::_no_safepoint_check_flag);
+  while (_zgc_redefinitions_waiting > 0) {
+    ml.wait();
+  }
+  _zgc_major_in_progress = true;
+}
+
+void VM_EnhancedRedefineClasses::zgc_major_end() {
+  MonitorLocker ml(ZGCEnhancedRedefinition_lock, Mutex::_no_safepoint_check_flag);
+  _zgc_major_in_progress = false;
+  ml.notify_all();
+}
+#endif
 
 // Closer for static fields - copy value from old class to the new class.
 class FieldCopier : public FieldClosure {

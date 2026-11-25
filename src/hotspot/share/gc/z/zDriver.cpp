@@ -35,6 +35,7 @@
 #include "gc/z/zLock.inline.hpp"
 #include "gc/z/zServiceability.hpp"
 #include "gc/z/zStat.hpp"
+#include "prims/jvmtiEnhancedRedefineClasses.hpp"
 
 static const ZStatPhaseCollection ZPhaseCollectionMinor("Minor Collection", true /* minor */);
 static const ZStatPhaseCollection ZPhaseCollectionMajor("Major Collection", false /* minor */);
@@ -472,6 +473,11 @@ void ZDriverMajor::run_thread() {
     // Wait for GC request
     const ZDriverRequest request = _port.receive();
 
+    if (AllowEnhancedClassRedefinition) {
+      // (DCEVM) Exclude enhanced class redefinition, must precede the driver lock
+      VM_EnhancedRedefineClasses::zgc_major_begin();
+    }
+
     ZDriverLocker locker;
 
     ZBreakpoint::at_before_gc();
@@ -480,6 +486,11 @@ void ZDriverMajor::run_thread() {
 
     // Run GC
     gc(request);
+
+    if (AllowEnhancedClassRedefinition) {
+      // (DCEVM) Allow enhanced class redefinition again
+      VM_EnhancedRedefineClasses::zgc_major_end();
+    }
 
     abortpoint();
 
