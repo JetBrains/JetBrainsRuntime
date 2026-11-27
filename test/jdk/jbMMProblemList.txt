@@ -32,6 +32,7 @@ java/awt/im/memoryleak/InputContextMemoryLeakTest.java JBR-6065 windows-all
 java/awt/image/VolatileImage/DrawHugeImageTest.java JBR-5442 linux-all
 
 javax/swing/GraphicsConfigNotifier/TestMultiScreenGConfigNotify.java JBR-5442 linux-all
+javax/swing/JInternalFrame/bug4732229.java JBR-8897 windows-x64,windows-aarch64
 javax/swing/JInternalFrame/Test6325652.java JBR-6065 windows-all
 javax/swing/JMenu/4692443/bug4692443.java JBR-6065 windows-all
 javax/swing/JMenuBar/4750590/bug4750590.java JBR-6065 windows-all
@@ -73,4 +74,7 @@ javax/swing/plaf/basic/BasicHTML/4251579/bug4251579.java 8253184 windows-all
 javax/swing/plaf/nimbus/8041642/bug8041642.java 8253184 windows-all
 javax/swing/plaf/nimbus/8057791/bug8057791.java 8253184 windows-all
 javax/swing/text/html/CSS/4530474/bug4530474.java JBR-5951 windows-x64
+
+jb/java/awt/Focus/ModalDialogOverSiblingTest.java JBR-9885 windows-x64
+
 sanity/client/SwingSet/src/ButtonDemoScreenshotTest.java 8265770,8273312 windows-all,macosx-all
