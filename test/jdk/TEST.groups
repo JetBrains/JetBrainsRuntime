@@ -1119,6 +1119,8 @@ jdk_swing_wayland= \
     -com/sun/java/swing/plaf/gtk/TestFileChooserCtrlASelection.java \
     -com/sun/java/swing/plaf/gtk/TestFileChooserSingleDirectorySelection.java \
     -javax/swing/AbstractButton/6711682/bug6711682.java \
+    -javax/swing/AbstractButton/bug4133768.java \
+    -javax/swing/AbstractButton/bug4391622.java \
     -javax/swing/AbstractButton/bug6298940.java \
     -javax/swing/AbstractDocument/bug4549069.java \
     -javax/swing/Action/8133039/bug8133039.java \
@@ -1157,6 +1159,8 @@ jdk_swing_wayland= \
     -javax/swing/JComboBox/8182031/ComboPopupTest.java \
     -javax/swing/JComboBox/ComboPopupBug.java \
     -javax/swing/JComboBox/ConsumedKeyTest/ConsumedKeyTest.java \
+    -javax/swing/JComboBox/bug4248128.java \
+    -javax/swing/JComboBox/bug4436376.java \
     -javax/swing/JComboBox/bug4459267.java \
     -javax/swing/JComboBox/bug4519269.java \
     -javax/swing/JComboBox/bug4530952.java \
@@ -1223,6 +1227,7 @@ jdk_swing_wayland= \
     -javax/swing/JList/6462008/bug6462008.java \
     -javax/swing/JList/6510999/bug6510999.java \
     -javax/swing/JList/BasicListTest.java \
+    -javax/swing/JList/bug4251306.java \
     -javax/swing/JList/bug4618767.java \
     -javax/swing/JList/ListSelectionModelTest.java \
     -javax/swing/JMenu/4213634/bug4213634.java \
@@ -1271,6 +1276,7 @@ jdk_swing_wayland= \
     -javax/swing/JRadioButton/ButtonGroupFocus/ButtonGroupFocusTest.java \
     -javax/swing/JRadioButton/FocusTraversal/FocusTraversal.java \
     -javax/swing/JRootPane/4670486/bug4670486.java \
+    -javax/swing/JRootPane/bug4403624.java \
     -javax/swing/JRootPane/SilenceOfDeprecatedMenuBar/SilenceOfDeprecatedMenuBar.java \
     -javax/swing/JScrollBar/4708809/bug4708809.java \
     -javax/swing/JScrollBar/6542335/bug6542335.java \
