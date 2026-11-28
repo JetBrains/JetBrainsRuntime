@@ -864,10 +864,9 @@ java/net/httpclient/ManyRequests.java JBR-8827 windows-aarch64
 java/net/httpclient/ManyRequests2.java JBR-8901 windows-aarch64
 java/net/httpclient/PlainProxyConnectionTest.java JBR-8827 windows-aarch64
 
-java/net/MulticastSocket/Promiscuous.java JBR-9229 fedora-kde
+java/net/MulticastSocket/Promiscuous.java                       8308807,JBR-8455,JBR-9229 aix-ppc64,macosx-all,fedora-kde
 java/net/MulticastSocket/PromiscuousIPv6.java JBR-9229 fedora-kde
 java/net/MulticastSocket/NoLoopbackPackets.java                 7122846 macosx-all
-java/net/MulticastSocket/Promiscuous.java                       8308807,JBR-8455 aix-ppc64,macosx-all
 java/net/MulticastSocket/SetLoopbackModeIPv4.java JBR-8455,JBR-9229 macosx-all,fedora-kde
 java/net/MulticastSocket/SetLoopbackMode.java                   7122846,JBR-9229 macosx-all,fedora-kde
 java/net/MulticastSocket/SetOutgoingIf.java 8321217,JBR-8828 macosx-14.7.3,macosx-14.7.4,macosx-14.7.5,macosx-all
@@ -1051,11 +1050,11 @@ javax/swing/JComboBox/4231298/JComboBoxPrototypeDisplayValueTest.java JBR-6777 l
 javax/swing/JComboBox/4743225/bug4743225.java JBR-5210 windows-all
 javax/swing/JComboBox/6236162/bug6236162.java JBR-5210 windows-all
 javax/swing/JComboBox/6406264/bug6406264.java JBR-5210 windows-all
-javax/swing/JComboBox/6607130/bug6607130.java JBR-5799 windows-x64
+javax/swing/JComboBox/6607130/bug6607130.java JBR-5799 windows-all
 javax/swing/JComboBox/bug4248128.java JBR-8669 windows-all
 javax/swing/JComboBox/bug4459267.java JBR-8656 windows-x64
 javax/swing/JComboBox/bug4530952.java JBR-8670 windows-all
-javax/swing/JComboBox/bug4530953.java JBR-8688 windows-x64
+javax/swing/JComboBox/bug4530953.java JBR-8688 windows-all
 javax/swing/JComboBox/bug4890345.java JBR-5799 windows-all
 javax/swing/JComboBox/bug4924758.java JBR-5846 windows-all
 javax/swing/JComboBox/bug4996503.java JBR-5799 windows-aarch64
@@ -1522,6 +1521,7 @@ jb/java/awt/Focus/ComplexFocusSequence.java JBR-6728 linux-all,windows-x64
 jb/java/awt/Focus/ContextMenuAfterPopup.java JBR-5799 windows-all
 jb/java/awt/Focus/FileDialogClosing.java JBR-5799,JBR-8309 windows-all,macosx-x64,linux-all
 jb/java/awt/Focus/FocusTraversalOrderTest.java JBR-6060 generic-all
+jb/java/awt/Focus/ModalDialogFromMenuTest.java JBR-5799 windows-all
 jb/java/awt/Focus/PopupIncomingFocusTest.java JBR-5799 windows-all
 jb/java/awt/Focus/TitleBarClickTest.java JBR-6394 linux-5.18.2-arch1-1
 
