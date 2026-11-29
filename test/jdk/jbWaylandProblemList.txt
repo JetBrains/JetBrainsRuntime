@@ -1,8 +1,14 @@
+java/awt/event/MouseEvent/AcceptExtraButton/AcceptExtraButton.java JBR-9925 fedora-kde
+java/awt/event/MouseEvent/MouseWheelEventAbsoluteCoordsTest/MouseWheelEventAbsoluteCoordsTest.java JBR-9925 fedora-kde
+java/awt/font/Emoji/ComplexEmoji.java JBR-9701 fedora-gnome,fedora-kde
+java/awt/font/Emoji/EmojiVariation.java JBR-9806 fedora-gnome,fedora-kde
 java/awt/font/GlyphVector/LayoutCompatTest.java JBR-8262 linux-all
+java/awt/FullScreen/SetFSWindow/FSFrame.java JBR-9925 fedora-kde
 java/awt/FullScreen/SetFullScreenTest.java 8332155 linux-x64
 java/awt/MenuShortcut/FunctionKeyShortcut.java JBR-7932 linux-all
 java/awt/Multiscreen/MultiScreenCheckScreenIDTest.java JBR-8263 linux-x64
 java/awt/Multiscreen/WindowGCChangeTest/WindowGCChangeTest.java ubuntu-24.04-x64
+java/awt/Paint/RepaintOnAWTShutdown.java JBR-9925 fedora-kde
 
 javax/swing/JComponent/6989617/bug6989617.java JBR-8796 ubuntu-22.04-aarch64,ubuntu-22.04-x64,ubuntu-24.04-aarch64,ubuntu-24.04-x64
 javax/swing/JDesktopPane/TestDesktopManagerNPE.java JBR-8449 linux-x64

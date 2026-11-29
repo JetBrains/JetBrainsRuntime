@@ -132,6 +132,9 @@ compiler/floatingpoint/TestSubnormalDouble.java 8317810 generic-i586
 compiler/codecache/CodeCacheFullCountTest.java 8332954 generic-all
 
 compiler/interpreter/Test6833129.java 8335266 generic-i586
+
+compiler/intrinsics/TestBitShuffleOpers.java 8350896 generic-all
+
 compiler/whitebox/ForceNMethodSweepTest.java JBR-8530 windows-x64
 
 #############################################################################
