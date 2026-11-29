@@ -1,6 +1,7 @@
 java/awt/event/KeyEvent/FunctionKeyTest.java JBR-7773 linux-all
 java/awt/event/KeyEvent/KeyPressedModifiers.java JBR-7773 linux-all
 java/awt/EventDispatchThread/PreserveDispathThread/PreserveDispatchThread.java JBR-9237 linux-all
+java/awt/FullScreen/DisplayModeNoRefreshTest.java JBR-10528 linux-all
 java/awt/Graphics2D/ScaledTransform/ScaledTransform.java JBR-9237 linux-all
 java/awt/Graphics2D/TextPerf.java JBR-9190 linux-all
 java/awt/FullScreen/SetFullScreenTest.java JBR-8400 linux-x64
