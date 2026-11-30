@@ -73,6 +73,8 @@ function create_image_bundle {
     --module-path $__modules_path --no-man-pages --compress=2 \
     --add-modules $__modules --output $__root_dir || do_exit $?
 
+  [ "$bundle_type" == "fd" ] &&  [ -d "$IMAGES_DIR/symbols/bin" ] && cp -r $IMAGES_DIR/symbols/bin "$JSDK"
+
   grep -v "^JAVA_VERSION" "$JSDK"/release | grep -v "^MODULES" >> $__root_dir/release
   if [ "$__arch_name" == "$JBRSDK_BUNDLE" ]; then
     sed 's/JBR/JBRSDK/g' $__root_dir/release > release
