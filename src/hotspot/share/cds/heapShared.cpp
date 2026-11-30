@@ -294,7 +294,7 @@ bool HeapShared::archive_object(oop obj, oop referrer, KlassSubGraphInfo* subgra
     return true;
   }
 
-  if (ArchiveHeapWriter::is_too_large_to_archive(obj->size())) {
+  if (ArchiveHeapWriter::is_too_large_to_archive_as_large_object(obj->size())) {
     log_debug(aot, heap)("Cannot archive, object (" PTR_FORMAT ") is too large: %zu",
                          p2i(obj), obj->size());
     debug_trace();
@@ -1564,7 +1564,10 @@ bool HeapShared::walk_one_object(PendingOopStack* stack, int level, KlassSubGrap
   bool record_klasses_only = already_archived;
   if (!already_archived) {
     ++_num_new_archived_objs;
-    if (!archive_object(orig_obj, referrer, subgraph_info)) {
+    // A sub-graph root can be skipped, so it must not raise the archived heap alignment above
+    // MIN_GC_REGION_ALIGNMENT. See ArchiveHeapWriter::compute_gc_region_alignment().
+    bool skip_large_root = (level == 1) && ArchiveHeapWriter::is_too_large_to_archive(orig_obj);
+    if (skip_large_root || !archive_object(orig_obj, referrer, subgraph_info)) {
       // Skip archiving the sub-graph referenced from the current entry field.
       ResourceMark rm;
       log_error(aot, heap)(

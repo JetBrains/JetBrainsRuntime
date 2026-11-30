@@ -43,9 +43,10 @@ class ArchiveHeapInfo {
   CHeapBitMap _oopmap;
   CHeapBitMap _ptrmap;
   HeapRootSegments _heap_root_segments;
+  size_t _heap_region_alignment;
 
 public:
-  ArchiveHeapInfo() : _buffer_region(), _oopmap(128, mtClassShared), _ptrmap(128, mtClassShared) {}
+  ArchiveHeapInfo() : _buffer_region(), _oopmap(128, mtClassShared), _ptrmap(128, mtClassShared), _heap_region_alignment(0) {}
   bool is_used() { return !_buffer_region.is_empty(); }
 
   MemRegion buffer_region() { return _buffer_region; }
@@ -59,6 +60,8 @@ public:
 
   void set_heap_root_segments(HeapRootSegments segments) { _heap_root_segments = segments; };
   HeapRootSegments heap_root_segments() { return _heap_root_segments; }
+  void set_heap_region_alignment(size_t alignment) { _heap_region_alignment = alignment; }
+  size_t heap_region_alignment() const { return _heap_region_alignment; }
 };
 
 #if INCLUDE_CDS_JAVA_HEAP
@@ -102,6 +105,9 @@ public:
   // G1 heap region size can never be smaller than 1M.
   // Shenandoah heap region size can never be smaller than 256K.
   static constexpr int MIN_GC_REGION_ALIGNMENT = 256 * K;
+  // Used instead of MIN_GC_REGION_ALIGNMENT for large objects that are larger than
+  // MIN_GC_REGION_ALIGNMENT. G1 heap region size can never be smaller than 1M.
+  static constexpr int LARGE_OBJECT_GC_REGION_ALIGNMENT = 1 * M;
 
   // The heap contents are required to be deterministic when dumping "old" CDS archives, in order
   // to support reproducible lib/server/classes*.jsa when building the JDK.
@@ -131,6 +137,9 @@ private:
   // The address range of the requested location of the archived heap objects.
   static address _requested_bottom; // The requested address of the lowest archived heap object
   static address _requested_top;    // The exclusive end of the highest archived heap object
+
+  // Archived heap objects never cross a boundary of this size. See compute_gc_region_alignment().
+  static size_t _gc_region_alignment;
 
   static GrowableArrayCHeap<NativePointerInfo, mtClassShared>* _native_pointers;
   static GrowableArrayCHeap<oop, mtClassShared>* _source_objs;
@@ -193,6 +202,7 @@ private:
   static void copy_source_objs_to_buffer(GrowableArrayCHeap<oop, mtClassShared>* roots);
   static size_t copy_one_source_obj_to_buffer(oop src_obj);
 
+  static void compute_gc_region_alignment();
   static void maybe_fill_gc_region_gap(size_t required_byte_size);
   static size_t filler_array_byte_size(int length);
   static int filler_array_length(size_t fill_bytes);
@@ -227,6 +237,7 @@ public:
   static bool is_too_large_to_archive(size_t size);
   static bool is_too_large_to_archive(oop obj);
   static bool is_string_too_large_to_archive(oop string);
+  static bool is_too_large_to_archive_as_large_object(size_t size);
   static void write(GrowableArrayCHeap<oop, mtClassShared>*, ArchiveHeapInfo* heap_info);
   static address requested_address();  // requested address of the lowest achived heap object
   static size_t get_filler_size_at(address buffered_addr);

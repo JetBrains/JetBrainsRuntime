@@ -79,6 +79,9 @@
 #include "gc/g1/g1CollectedHeap.hpp"
 #include "gc/g1/g1HeapRegion.hpp"
 #endif
+#if INCLUDE_SHENANDOAHGC
+#include "gc/shenandoah/shenandoahHeapRegion.hpp"
+#endif
 
 # include <sys/stat.h>
 # include <errno.h>
@@ -312,6 +315,7 @@ void FileMapHeader::print(outputStream* st) {
   st->print_cr("- heap_root_segments.count:       %zu", _heap_root_segments.count());
   st->print_cr("- heap_root_segments.max_size_elems: %d", _heap_root_segments.max_size_in_elems());
   st->print_cr("- heap_root_segments.max_size_bytes: %d", _heap_root_segments.max_size_in_bytes());
+  st->print_cr("- heap_region_alignment:          %zu", _heap_region_alignment);
   st->print_cr("- _heap_oopmap_start_pos:         %zu", _heap_oopmap_start_pos);
   st->print_cr("- _heap_ptrmap_start_pos:         %zu", _heap_ptrmap_start_pos);
   st->print_cr("- _rw_ptrmap_start_pos:           %zu", _rw_ptrmap_start_pos);
@@ -1011,6 +1015,7 @@ size_t FileMapInfo::write_heap_region(ArchiveHeapInfo* heap_info) {
   size_t buffer_size = heap_info->buffer_byte_size();
   write_region(MetaspaceShared::hp, buffer_start, buffer_size, false, false);
   header()->set_heap_root_segments(heap_info->heap_root_segments());
+  header()->set_heap_region_alignment(heap_info->heap_region_alignment());
   return buffer_size;
 }
 
@@ -1497,10 +1502,28 @@ void FileMapInfo::map_or_load_heap_region() {
   }
 }
 
+// G1 regions are never smaller than LARGE_OBJECT_GC_REGION_ALIGNMENT, and Serial/Parallel/Epsilon
+// load the archived heap into a single contiguous block. Only Shenandoah needs to be checked.
+bool FileMapHeader::is_heap_region_alignment_supported() const {
+#if INCLUDE_SHENANDOAHGC
+  if (UseShenandoahGC) {
+    return ShenandoahHeapRegion::region_size_bytes() >= _heap_region_alignment;
+  }
+#endif
+  return true;
+}
+
 bool FileMapInfo::can_use_heap_region() {
   if (!has_heap_region()) {
     return false;
   }
+
+  if (!header()->is_heap_region_alignment_supported()) {
+    aot_log_info(aot)("Cannot use archived heap objects: they require a GC region size of at least %zu bytes",
+                      header()->heap_region_alignment());
+    return false;
+  }
+
   if (JvmtiExport::should_post_class_file_load_hook() && JvmtiExport::has_early_class_hook_env()) {
     ShouldNotReachHere(); // CDS should have been disabled.
     // The archived objects are mapped at JVM start-up, but we don't know if
@@ -2003,6 +2026,14 @@ bool FileMapHeader::validate() {
       return false;
 
     }
+  }
+
+  if (has_aot_linked_classes() && !is_heap_region_alignment_supported()) {
+    // Fail early: the aot-linked classes cannot be used without the archived heap objects.
+    MetaspaceShared::report_loading_error("The %s has aot-linked classes but the archived heap objects require "
+                                          "a GC region size of at least %zu bytes. Try increasing your heap size.",
+                                          file_type, _heap_region_alignment);
+    return false;
   }
 
   // This must be done after header validation because it might change the
