@@ -396,7 +396,7 @@ java/awt/Graphics/XORPaint.java#id2 JBR-9348 fedora-kde
 java/awt/Graphics2D/CopyAreaOOB.java JBR-5354,JBR-9206 macosx-all,windows-all,fedora-kde
 java/awt/Graphics2D/DrawString/DisposerTest.java JBR-5010 linux-aarch64
 java/awt/Graphics2D/DrawString/DrawRotatedStringUsingRotatedFont.java 8266283 generic-all
-java/awt/GraphicsConfiguration/NormalizingTransformTest/NormalizingTransformTest.java JBR-10742 ubuntu-24.04-aarch64,ubuntu-24.04-x64,ubuntu-22.04-aarch64,ubuntu-22.04-x64,fedora-42-gnome,fedora-kde
+java/awt/GraphicsConfiguration/NormalizingTransformTest/NormalizingTransformTest.java JBR-10742 linux-all
 sun/java2d/SunGraphics2D/DrawImageBilinear.java 8297175 linux-all
 sun/java2d/SunGraphics2D/EmptyClipRenderingTest.java 8144029 macosx-all,linux-all,windows-all
 sun/java2d/SunGraphics2D/PolyVertTest.java 6986565 generic-all
@@ -864,8 +864,8 @@ javax/management/remote/mandatory/connection/BrokenConnectionTest.java 8262312 l
 
 # jdk_net
 
-java/net/DatagramSocket/DatagramSocketExample.java              8144003,JBR-8455,JBR-8456,8308807 macosx-all,aix-ppc64
-java/net/DatagramSocket/DatagramSocketMulticasting.java         8144003,JBR-8455,JBR-8456,8308807 macosx-all,aix-ppc64
+java/net/DatagramSocket/DatagramSocketExample.java              8144003,JBR-8455,JBR-8456,8308807,JBR-9229 macosx-all,aix-ppc64,fedora-kde
+java/net/DatagramSocket/DatagramSocketMulticasting.java         8144003,JBR-8455,JBR-8456,8308807,JBR-9229 macosx-all,aix-ppc64,fedora-kde
 
 java/net/httpclient/ConcurrentResponses.java JBR-8827 windows-aarch64
 java/net/httpclient/HttpClientLocalAddrTest.java JBR-8827 windows-aarch64
@@ -1034,7 +1034,7 @@ javax/swing/plaf/basic/BasicComboPopup/JComboBoxPopupLocation/JComboBoxPopupLoca
 javax/swing/plaf/basic/BasicDirectoryModel/LoaderThreadCount.java 8333880 windows-all
 javax/swing/plaf/basic/BasicHTML/4251579/bug4251579.java 8253184 windows-all
 javax/swing/plaf/basic/BasicMenuUI/4983388/bug4983388.java 8253184 windows-all
-javax/swing/plaf/basic/BasicRootPaneUI/HiddenDefaultButtonTest.java JBR-8795 linux-aarch64
+javax/swing/plaf/basic/BasicRootPaneUI/HiddenDefaultButtonTest.java JBR-8795,JBR-10866 linux-aarch64,windows-x64
 javax/swing/plaf/basic/BasicTableHeaderUI/6394566/bug6394566.java JBR-5846 windows-all
 javax/swing/plaf/basic/BasicTextUI/8001470/bug8001470.java 8233177 linux-all,windows-all
 javax/swing/plaf/basic/BasicTreeUI/8023474/bug8023474.java 8253184 linux-all,windows-all
@@ -1067,11 +1067,11 @@ javax/swing/JComboBox/4231298/JComboBoxPrototypeDisplayValueTest.java JBR-6777 l
 javax/swing/JComboBox/4743225/bug4743225.java JBR-5210 windows-all
 javax/swing/JComboBox/6236162/bug6236162.java JBR-5210 windows-all
 javax/swing/JComboBox/6406264/bug6406264.java JBR-5210 windows-all
-javax/swing/JComboBox/6607130/bug6607130.java JBR-5799 windows-x64
+javax/swing/JComboBox/6607130/bug6607130.java JBR-5799 windows-all
 javax/swing/JComboBox/bug4248128.java JBR-8669 windows-all
 javax/swing/JComboBox/bug4459267.java JBR-8656 windows-x64
 javax/swing/JComboBox/bug4530952.java JBR-8670 windows-all
-javax/swing/JComboBox/bug4530953.java JBR-8688 windows-x64
+javax/swing/JComboBox/bug4530953.java JBR-8688 windows-all
 javax/swing/JComboBox/bug4890345.java JBR-5799 windows-all
 javax/swing/JComboBox/bug4924758.java JBR-5846 windows-all
 javax/swing/JComboBox/bug4996503.java JBR-5799 windows-aarch64
@@ -1165,10 +1165,10 @@ javax/swing/JToolBar/4529206/bug4529206.java JBR-5387 linux-all
 javax/swing/JToolTip/6219960/bug6219960.java 8253184 windows-all
 javax/swing/JToolTip/bug5047379.java JBR-9722 linux-all,macosx-all
 javax/swing/JToolTip/TestTooltipBackgroundColor.java JBR-9201 fedora-kde
-javax/swing/SwingUtilities/ConvertPointTest.java JBR-10783 ubuntu-22.04-x64,ubuntu-22.04-aarch64
+javax/swing/SwingUtilities/ConvertPointTest.java JBR-10783 ubuntu-22.04-x64,ubuntu-22.04-aarch64,alpine-3.14.10-x64
 javax/swing/SwingUtilities/TestBadBreak/TestBadBreak.java 8160720 generic-all
 javax/swing/text/AbstractDocument/8190763/TestCCEOnEditEvent.java JBR-5799,JBR-8290 windows-all,linux-all
-javax/swing/text/Caret/TestCaretPosition.java JBR-9641 fedor-kde
+javax/swing/text/Caret/TestCaretPosition.java JBR-9641 fedora-kde
 javax/swing/text/TableView/TableViewLayoutTest.java 8194936,JBR-4316 linux-all
 javax/swing/JFileChooser/6798062/bug6798062.java 8146446 windows-all
 javax/swing/JComboBox/4515752/DefaultButtonTest.java JBR-5799 windows-all
@@ -1435,9 +1435,9 @@ com/sun/java/swing/plaf/windows/AltFocusIssueTest.java                          
 jb/hotspot/AsyncProfilerRunnerTest.java JBR-7175 macosx-all
 
 jb/java/awt/CustomTitleBar/DialogNativeControlsTest.java JBR-8794,JBR-10766 windows-aarch64,macosx-aarch64
-jb/java/awt/CustomTitleBar/FrameNativeControlsTest.java JBR-10766 macosx-aarch64
-jb/java/awt/CustomTitleBar/JDialogNativeControlsTest.java JBR-10766 macosx-aarch64
-jb/java/awt/CustomTitleBar/MinimizingWindowTest.java JBR-10766 macosx-aarch64
+jb/java/awt/CustomTitleBar/FrameNativeControlsTest.java JBR-5345,JBR-10766 windows-all,macosx-aarch64
+jb/java/awt/CustomTitleBar/JDialogNativeControlsTest.java JBR-5345,JBR-10766 windows-all,macosx-aarch64
+jb/java/awt/CustomTitleBar/MinimizingWindowTest.java JBR-5345,JBR-10766 windows-all,macosx-aarch64
 jb/java/awt/Graphics2D/TextRender/OGLMetalTextRender.java JBR-4091,JBR-5392 windows-aarch64,macosx-all
 jb/java/awt/event/MouseEvent/MouseMoveEventFallThroughTest.java JBR-8789 windows-all
 jb/java/awt/event/TouchScreenEvent/TouchScreenEventsTestLinux.sh                    JBR-4078 linux-all
@@ -1536,11 +1536,8 @@ javax/swing/PopupFactory/6276087/NonOpaquePopupMenuTest.java 8298124,JBR-5949 ma
 javax/swing/plaf/nimbus/8041642/ScrollBarThumbVisibleTest.java JBR-6485 linux-all,windows-all
 javax/swing/text/CSSBorder/6796710/bug6796710.java JBR-6465 windows-all
 javax/swing/text/html/CSS/4530474/bug4530474.java JBR-5951 windows-x64
-jb/java/awt/CustomTitleBar/FrameNativeControlsTest.java JBR-5345 windows-all
-jb/java/awt/CustomTitleBar/JDialogNativeControlsTest.java JBR-5345 windows-x64
 jb/java/awt/CustomTitleBar/HitTestNonClientArea.java JBR-5465,JBR-5550 windows-all
 jb/java/awt/CustomTitleBar/MaximizeWindowTest.java JBR-5465,JBR-5550 windows-all
-jb/java/awt/CustomTitleBar/MinimizingWindowTest.java JBR-5345 windows-all
 jb/java/awt/CustomTitleBar/NativeControlsVisibilityTest.java JBR-5345,JBR-6835 windows-all,macosx-all
 jb/java/awt/CustomTitleBar/WindowsControlWidthTest.java JBR-5345 windows-all
 jb/java/awt/CustomTitleBar/WindowResizeTest.java JBR-5592 windows-all

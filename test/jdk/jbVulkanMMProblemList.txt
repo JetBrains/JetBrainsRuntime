@@ -1,2 +1,3 @@
 java/awt/font/ComplexEmoji.java JBR-8399 linux-x64
-java/awt/FullScreen/SetFullScreenTest.java.SetFullScreenTest JBR-10744 linux-x64
+java/awt/font/Emoji/ComplexEmoji.java JBR-9115 linux-x64
+java/awt/FullScreen/SetFullScreenTest.java JBR-10744 linux-x64

@@ -1,4 +1,9 @@
+com/sun/java/swing/plaf/windows/8016551/bug8016551.java JBR-9775 linux-all
+
 java/awt/event/HierarchyEvent/SpecTest.java JBR-10130 fedora-kde,fedora-gnome
+java/awt/event/MouseEvent/MouseWheelEventAbsoluteCoordsTest/MouseWheelEventAbsoluteCoordsTest.java JBR-9925 fedora-x64-kde
+java/awt/font/Emoji/ComplexEmoji.java JBR-9701 fedora-gnome,fedora-kde
+java/awt/font/Emoji/EmojiVariation.java JBR-9806 fedora-gnome,fedora-kde
 java/awt/font/GlyphVector/LayoutCompatTest.java JBR-8262 linux-all
 java/awt/MenuShortcut/FunctionKeyShortcut.java JBR-7932 linux-all
 java/awt/Multiscreen/MultiScreenCheckScreenIDTest.java JBR-8263 linux-x64
