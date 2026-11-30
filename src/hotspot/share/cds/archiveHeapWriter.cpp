@@ -60,6 +60,7 @@ HeapRootSegments ArchiveHeapWriter::_heap_root_segments;
 
 address ArchiveHeapWriter::_requested_bottom;
 address ArchiveHeapWriter::_requested_top;
+size_t ArchiveHeapWriter::_gc_region_alignment;
 
 GrowableArrayCHeap<ArchiveHeapWriter::NativePointerInfo, mtClassShared>* ArchiveHeapWriter::_native_pointers;
 GrowableArrayCHeap<oop, mtClassShared>* ArchiveHeapWriter::_source_objs;
@@ -90,7 +91,7 @@ void ArchiveHeapWriter::init() {
     _native_pointers = new GrowableArrayCHeap<NativePointerInfo, mtClassShared>(2048);
     _source_objs = new GrowableArrayCHeap<oop, mtClassShared>(10000);
 
-    guarantee(MIN_GC_REGION_ALIGNMENT <= G1HeapRegion::min_region_size_in_words() * HeapWordSize, "must be");
+    guarantee(LARGE_OBJECT_GC_REGION_ALIGNMENT <= G1HeapRegion::min_region_size_in_words() * HeapWordSize, "must be");
 
     if (CDSConfig::old_cds_flags_used()) {
       // With the old CDS workflow, we can guatantee determninistic output: given
@@ -141,9 +142,26 @@ void ArchiveHeapWriter::write(GrowableArrayCHeap<oop, mtClassShared>* roots,
                               ArchiveHeapInfo* heap_info) {
   assert(CDSConfig::is_dumping_heap(), "sanity");
   allocate_buffer();
+  compute_gc_region_alignment();
   copy_source_objs_to_buffer(roots);
   set_requested_address_range(heap_info);
   relocate_embedded_oops(roots, heap_info);
+}
+
+// Keep MIN_GC_REGION_ALIGNMENT unless it's too small for the largest archived object.
+// In common cases the archived heap can be used by any region-based collector.
+void ArchiveHeapWriter::compute_gc_region_alignment() {
+  // The heap root segments are laid out with MIN_GC_REGION_ALIGNMENT.
+  static_assert(LARGE_OBJECT_GC_REGION_ALIGNMENT % MIN_GC_REGION_ALIGNMENT == 0, "must be");
+
+  size_t max_byte_size = 0;
+  for (int i = 0; i < _source_objs->length(); i++) {
+    max_byte_size = MAX2(max_byte_size, _source_objs->at(i)->size() * HeapWordSize);
+  }
+  _gc_region_alignment = (max_byte_size > size_t(MIN_GC_REGION_ALIGNMENT)) ?
+                         LARGE_OBJECT_GC_REGION_ALIGNMENT : MIN_GC_REGION_ALIGNMENT;
+  log_info(aot, heap)("Heap region alignment = %zu bytes (largest archived object = %zu bytes)",
+                      _gc_region_alignment, max_byte_size);
 }
 
 bool ArchiveHeapWriter::is_too_large_to_archive(oop o) {
@@ -161,7 +179,7 @@ bool ArchiveHeapWriter::is_too_large_to_archive(size_t size) {
   static_assert(MIN_GC_REGION_ALIGNMENT > 0, "must be positive");
 
   size_t byte_size = size * HeapWordSize;
-  if (byte_size > size_t(MIN_GC_REGION_ALIGNMENT)) {
+  if (byte_size > size_t(LARGE_OBJECT_GC_REGION_ALIGNMENT)) {
     return true;
   } else {
     return false;
@@ -419,15 +437,15 @@ void ArchiveHeapWriter::maybe_fill_gc_region_gap(size_t required_byte_size) {
   size_t min_filler_byte_size = filler_array_byte_size(0);
   size_t new_used = _buffer_used + required_byte_size + min_filler_byte_size;
 
-  const size_t cur_min_region_bottom = align_down(_buffer_used, MIN_GC_REGION_ALIGNMENT);
-  const size_t next_min_region_bottom = align_down(new_used, MIN_GC_REGION_ALIGNMENT);
+  const size_t cur_min_region_bottom = align_down(_buffer_used, _gc_region_alignment);
+  const size_t next_min_region_bottom = align_down(new_used, _gc_region_alignment);
 
   if (cur_min_region_bottom != next_min_region_bottom) {
-    // Make sure that no objects span across MIN_GC_REGION_ALIGNMENT. This way
+    // Make sure that no objects span across _gc_region_alignment. This way
     // we can map the region in any region-based collector.
     assert(next_min_region_bottom > cur_min_region_bottom, "must be");
-    assert(next_min_region_bottom - cur_min_region_bottom == MIN_GC_REGION_ALIGNMENT,
-           "no buffered object can be larger than %d bytes",  MIN_GC_REGION_ALIGNMENT);
+    assert(next_min_region_bottom - cur_min_region_bottom == _gc_region_alignment,
+           "no buffered object can be larger than %zu bytes", _gc_region_alignment);
 
     const size_t filler_end = next_min_region_bottom;
     const size_t fill_bytes = filler_end - _buffer_used;
@@ -472,8 +490,8 @@ size_t ArchiveHeapWriter::copy_one_source_obj_to_buffer(oop src_obj) {
   size_t new_used = _buffer_used + byte_size;
   assert(new_used > _buffer_used, "no wrap around");
 
-  size_t cur_min_region_bottom = align_down(_buffer_used, MIN_GC_REGION_ALIGNMENT);
-  size_t next_min_region_bottom = align_down(new_used, MIN_GC_REGION_ALIGNMENT);
+  size_t cur_min_region_bottom = align_down(_buffer_used, _gc_region_alignment);
+  size_t next_min_region_bottom = align_down(new_used, _gc_region_alignment);
   assert(cur_min_region_bottom == next_min_region_bottom, "no object should cross minimal GC region boundaries");
 
   ensure_buffer_space(new_used);
@@ -543,7 +561,7 @@ void ArchiveHeapWriter::set_requested_address_range(ArchiveHeapInfo* info) {
       // For other collectors or larger heaps, relocation is unavoidable, but is usually
       // quite cheap. If you really want to avoid relocation, use the AOT workflow instead.
       address heap_end = (address)0x100000000;
-      size_t alignment = MAX2(MIN_GC_REGION_ALIGNMENT, 1024 * 1024);
+      size_t alignment = MAX2(_gc_region_alignment, M);
       if (align_up(heap_region_byte_size, alignment) >= (size_t)heap_end) {
         log_error(aot, heap)("cached heap space is too large: %zu bytes", heap_region_byte_size);
         MetaspaceShared::unrecoverable_writing_error();
@@ -556,10 +574,10 @@ void ArchiveHeapWriter::set_requested_address_range(ArchiveHeapInfo* info) {
       address heap_end = (address)G1CollectedHeap::heap()->reserved().end();
       log_info(aot, heap)("Heap end = %p", heap_end);
       _requested_bottom = align_down(heap_end - heap_region_byte_size, G1HeapRegion::GrainBytes);
-      _requested_bottom = align_down(_requested_bottom, MIN_GC_REGION_ALIGNMENT);
+      _requested_bottom = align_down(_requested_bottom, _gc_region_alignment);
       assert(is_aligned(_requested_bottom, G1HeapRegion::GrainBytes), "sanity");
     } else {
-      _requested_bottom = align_up(CompressedOops::begin(), MIN_GC_REGION_ALIGNMENT);
+      _requested_bottom = align_up(CompressedOops::begin(), _gc_region_alignment);
     }
   } else {
     // We always write the objects as if the heap started at this address. This
@@ -567,16 +585,17 @@ void ArchiveHeapWriter::set_requested_address_range(ArchiveHeapInfo* info) {
     //
     // Note that at runtime, the heap address is selected by the OS, so the archive
     // heap will not be mapped at 0x10000000, and the contents need to be patched.
-    _requested_bottom = align_up((address)NOCOOPS_REQUESTED_BASE, MIN_GC_REGION_ALIGNMENT);
+    _requested_bottom = align_up((address)NOCOOPS_REQUESTED_BASE, _gc_region_alignment);
   }
 
-  assert(is_aligned(_requested_bottom, MIN_GC_REGION_ALIGNMENT), "sanity");
+  assert(is_aligned(_requested_bottom, _gc_region_alignment), "sanity");
 
   _requested_top = _requested_bottom + _buffer_used;
 
   info->set_buffer_region(MemRegion(offset_to_buffered_address<HeapWord*>(0),
                                     offset_to_buffered_address<HeapWord*>(_buffer_used)));
   info->set_heap_root_segments(_heap_root_segments);
+  info->set_heap_region_alignment(_gc_region_alignment);
 }
 
 // Oop relocation
