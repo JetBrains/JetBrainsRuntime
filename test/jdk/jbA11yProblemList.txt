@@ -209,3 +209,5 @@ java/awt/event/MouseWheelEvent/DisabledComponent/DisabledComponent.java JBR-5505
 java/awt/List/ListGarbageCollectionTest/AwtListGarbageCollectionTest.java JBR-5505 windows-all
 java/awt/Window/HandleWindowDestroyTest/HandleWindowDestroyTest.java JBR-6540,JBR-5505 macosx-all,windows-all
 javax/swing/JProgressBar/8015748/JProgressBarOrientationRobotTest.java JBR-5505 windows-all
+
+jb/java/awt/Focus/ModalDialogOverSiblingTest.java JBR-9885 windows-x64
