@@ -157,8 +157,8 @@ java/awt/Mixing/OverlappingButtons.java JBR-5707,JBR-5505 linux-all,windows-all
 java/awt/Mixing/Validating.java JBR-5708,JBR-5505 linux-all,windows-all
 java/awt/Modal/ModalFocusTransferTests/FocusTransferDialogsAppModalTest.java JBR-5505 windows-all
 java/awt/Modal/ModalFocusTransferTests/FocusTransferDialogsDocModalTest.java 8164473,JBR-5505 linux-all,windows-all
-java/awt/Modal/ModalFocusTransferTests/FocusTransferDialogsModelessTest.java 8196432,JBR-5505 linux-all,windows-all
-java/awt/Modal/ModalFocusTransferTests/FocusTransferDialogsNonModalTest.java 8196432,JBR-5505 linux-all,windows-all
+java/awt/Modal/ModalFocusTransferTests/FocusTransferDialogsModelessTest.java JBR-5505 windows-all
+java/awt/Modal/ModalFocusTransferTests/FocusTransferDialogsNonModalTest.java JBR-5505 windows-all
 java/awt/MouseInfo/ContainerMousePositionTest.java JBR-7412 windows-x64
 java/awt/MouseInfo/GetPointerInfoTest.java JBR-5505 windows-all
 java/awt/MouseInfo/MultiscreenPointerInfo.java JBR-5505 windows-all
