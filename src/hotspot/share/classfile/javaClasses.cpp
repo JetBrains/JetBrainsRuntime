@@ -1175,9 +1175,12 @@ void java_lang_Class::create_mirror(Klass* k, Handle class_loader,
 // latter may contain dumptime-specific information that cannot be archived
 // (e.g., ClassLoaderData*, or static fields that are modified by Java code execution).
 void java_lang_Class::create_scratch_mirror(Klass* k, TRAPS) {
+  bool is_app_loader = AOTAllowCustomSystemClassLoader
+      ? SystemDictionary::is_builtin_app_class_loader(k->class_loader())
+      : k->class_loader() == SystemDictionary::java_system_loader();
   if (k->class_loader() != nullptr &&
       k->class_loader() != SystemDictionary::java_platform_loader() &&
-      k->class_loader() != SystemDictionary::java_system_loader()) {
+      !is_app_loader) {
     // We only archive the mirrors of classes loaded by the built-in loaders
     return;
   }
