@@ -109,15 +109,16 @@ public abstract class FrameDecoration {
 
     private int getResizeEdges(int x, int y) {
         if (!peer.isInteractivelyResizable()) return 0;
+        final WLGeometry geometry = peer.getGeometry();
         int edges = 0;
         if (x < getResizeEdgeThickness()) {
             edges |= XDG_TOPLEVEL_RESIZE_EDGE_LEFT;
-        } else if (x > peer.getWidth() - getResizeEdgeThickness()) {
+        } else if (x > geometry.javaWidth() - getResizeEdgeThickness()) {
             edges |= XDG_TOPLEVEL_RESIZE_EDGE_RIGHT;
         }
         if (y < getResizeEdgeThickness()) {
             edges |= XDG_TOPLEVEL_RESIZE_EDGE_TOP;
-        } else if (y > peer.getHeight() - getResizeEdgeThickness()) {
+        } else if (y > geometry.javaHeight() - getResizeEdgeThickness()) {
             edges |= XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM;
         }
         return edges;

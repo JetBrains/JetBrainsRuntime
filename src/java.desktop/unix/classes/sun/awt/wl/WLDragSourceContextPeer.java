@@ -224,7 +224,7 @@ public class WLDragSourceContextPeer extends SunDragSourceContextPeer {
             if (dragImage != null) {
                 var dragImageOffset = getDragImageOffset();
                 source.setDnDIcon(dragImage,
-                        peer.getDisplayScale(),
+                        peer.getScale().display(),
                         dragImageOffset.x, dragImageOffset.y);
             }
         } catch (Throwable e) {
