@@ -46,6 +46,7 @@ import java.awt.AlphaComposite;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dialog;
+import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -404,28 +405,29 @@ public class WLWindowPeer extends WLComponentPeer implements SurfacePixelGrabber
             // Shouldn't happen, but better avoid accessing surface data outside the range
             throw new IllegalArgumentException("Negative coordinates are not allowed");
         }
-        if (x >= getWidth()) {
-            throw new IllegalArgumentException(String.format("x coordinate (%d) is out of bounds (%d)", x, getWidth()));
+        final WLGeometry geometry = this.getGeometry();
+        final WLScale scale = geometry.scale();
+
+        if (x >= geometry.javaWidth()) {
+            throw new IllegalArgumentException(String.format("x coordinate (%d) is out of bounds (%d)", x, geometry.javaWidth()));
         }
-        if (y >= getHeight()) {
-            throw new IllegalArgumentException(String.format("y coordinate (%d) is out of bounds (%d)", y, getHeight()));
+        if (y >= geometry.javaHeight()) {
+            throw new IllegalArgumentException(String.format("y coordinate (%d) is out of bounds (%d)", y, geometry.javaHeight()));
         }
-        if ((long) x + width > getWidth()) {
-            width = getWidth() - x;
+        if ((long) x + width > geometry.javaWidth()) {
+            width = geometry.javaWidth() - x;
         }
-        if ((long) y + height > getHeight()) {
-            height = getHeight() - y;
+        if ((long) y + height > geometry.javaHeight()) {
+            height = geometry.javaHeight() - y;
         }
 
         // At this point the coordinates and size are in Java units;
         // need to convert them into pixels.
         Rectangle bounds = new Rectangle(
-                javaUnitsToBufferUnits(x),
-                javaUnitsToBufferUnits(y),
-                javaSizeToBufferSize(width),
-                javaSizeToBufferSize(height)
+                scale.javaToPixel(new Point(x, y)),
+                scale.javaToPixel(new Dimension(width, height))
         );
-        Rectangle bufferBounds = getBufferBounds();
+        final Dimension bufferBounds = geometry.pixelSize();
         if (bounds.x >= bufferBounds.width) {
             bounds.x = bufferBounds.width - 1;
         }
@@ -453,15 +455,14 @@ public class WLWindowPeer extends WLComponentPeer implements SurfacePixelGrabber
             if (!(roundedCornerKind instanceof WLRoundedCornersManager.CustomRoundedCorners customCorners)) return false;
             int roundedCornerSize = customCorners.radius();
             int borderWidth = customCorners.borderWidth();
-            int width = getWidth();
-            int height = getHeight();
+            final WLGeometry geometry = this.getGeometry();
             // Note: You would normally get a transparency-capable color model when using
             // the default graphics configuration
             return surfaceData.getColorModel().hasAlpha()
                     && roundedCornerSize > 0
                     && borderWidth < roundedCornerSize
-                    && width > roundedCornerSize * 2
-                    && height > roundedCornerSize * 2;
+                    && geometry.javaWidth() > roundedCornerSize * 2
+                    && geometry.javaHeight() > roundedCornerSize * 2;
         }
     }
 
@@ -494,8 +495,9 @@ public class WLWindowPeer extends WLComponentPeer implements SurfacePixelGrabber
     }
 
     private void createCornerPaths(WLRoundedCornersManager.CustomRoundedCorners customCorners) {
-        int w = getWidth();
-        int h = getHeight();
+        final WLGeometry geometry = this.getGeometry();
+        int w = geometry.javaWidth();
+        int h = geometry.javaHeight();
         int radius = customCorners.radius();
 
         // Imitate what RoundRectangle2D does under the hood (using cubic curves),
@@ -741,13 +743,15 @@ public class WLWindowPeer extends WLComponentPeer implements SurfacePixelGrabber
 
     @Override
     public Region getRegion() {
-        return Region.getInstance(new Rectangle(getWidth(), getHeight()));
+        final WLGeometry geometry = this.getGeometry();
+        return Region.getInstance(new Rectangle(geometry.javaSize()));
     }
 
     @Override
     public Rectangle getBounds() {
-        Point loc = getLocationOnScreen();
-        return new Rectangle(loc.x, loc.y, getWidth(), getHeight());
+        final Point loc = getLocationOnScreen();
+        final WLGeometry geometry = this.getGeometry();
+        return new Rectangle(loc, geometry.javaSize());
     }
 
     @Override

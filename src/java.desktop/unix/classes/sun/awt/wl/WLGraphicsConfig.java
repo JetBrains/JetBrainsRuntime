@@ -70,7 +70,7 @@ public abstract class WLGraphicsConfig extends GraphicsConfiguration implements 
 
     @Override
     public AffineTransform getDefaultTransform() {
-        double scale = outputInfo.effectiveScale();
+        double scale = outputInfo.scale().effective();
         return AffineTransform.getScaleInstance(scale, scale);
     }
 
@@ -90,19 +90,8 @@ public abstract class WLGraphicsConfig extends GraphicsConfiguration implements 
         return outputInfo.physicalSizeMm();
     }
 
-    /**
-     * Returns the preferred Wayland buffer scale for this display configuration.
-     */
-    public int getDisplayScale() {
+    public WLScale getScale() {
         return outputInfo.scale();
-    }
-
-    /**
-     * Returns the effective scale, which can differ from the buffer scale
-     * if overridden with the sun.java2d.uiScale system property.
-     */
-    public double getEffectiveScale() {
-       return outputInfo.effectiveScale();
     }
 
     public abstract SurfaceType getSurfaceType();
@@ -147,7 +136,7 @@ public abstract class WLGraphicsConfig extends GraphicsConfiguration implements 
     @Override
     public String toString() {
         Rectangle bounds = getBounds();
-        return String.format("%dx%d@(%d, %d) %dx scale", bounds.width, bounds.height, bounds.x, bounds.y, getDisplayScale());
+        return String.format("%dx%d@(%d, %d) %dx scale", bounds.width, bounds.height, bounds.x, bounds.y, getScale().display());
     }
 
     private static class WLDefaultBufferCapabilities extends BufferCapabilities {

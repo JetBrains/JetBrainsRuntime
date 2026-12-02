@@ -29,6 +29,7 @@ import sun.awt.AWTAccessor;
 import sun.awt.SunToolkit;
 import sun.awt.im.InputMethodAdapter;
 import sun.awt.wl.WLComponentPeer;
+import sun.awt.wl.WLScale;
 import sun.util.logging.PlatformLogger;
 
 import java.awt.AWTEvent;
@@ -655,10 +656,11 @@ final class WLInputMethodZwpTextInputV3 extends InputMethodAdapter {
         result.translate(componentRelPos.x, componentRelPos.y);
 
         // AWT-like coordinates on the wl_surface to wl_surface-like coordinates on the wl_surface.
-        result.x = wlSurface.javaUnitsToSurfaceUnits(result.x);
-        result.y = wlSurface.javaUnitsToSurfaceUnits(result.y);
-        result.width = wlSurface.javaUnitsToSurfaceSize(result.width);
-        result.height = wlSurface.javaUnitsToSurfaceSize(result.height);
+        final WLScale scale = wlSurface.getScale();
+        result.x = scale.javaToSurfacePosition(result.x);
+        result.y = scale.javaToSurfacePosition(result.y);
+        result.width = scale.javaToSurfaceDimension(result.width);
+        result.height = scale.javaToSurfaceDimension(result.height);
 
         return result;
     }

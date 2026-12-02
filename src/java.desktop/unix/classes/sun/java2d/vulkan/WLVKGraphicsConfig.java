@@ -59,7 +59,7 @@ public final class WLVKGraphicsConfig extends WLGraphicsConfig
 
     @Override
     public double getFractionalScale() {
-        return getEffectiveScale();
+        return getScale().effective();
     }
 
     public static WLVKGraphicsConfig getConfig(VKGraphicsConfig offscreenConfig, WLGraphicsDevice device) {
