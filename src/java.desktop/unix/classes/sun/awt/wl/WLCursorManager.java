@@ -116,7 +116,7 @@ public class WLCursorManager {
         var inputState = WLToolkit.getInputState();
         Cursor cursor = peer.cursorAt(inputState.getPointerX(), inputState.getPointerY());
         GraphicsConfiguration gc = peer.getGraphicsConfiguration();
-        int scale = gc instanceof WLGraphicsConfig wlGC ? wlGC.getDisplayScale() : 1;
+        int scale = gc instanceof WLGraphicsConfig wlGC ? wlGC.getScale().display() : 1;
         setCursorTo(cursor, scale);
     }
 

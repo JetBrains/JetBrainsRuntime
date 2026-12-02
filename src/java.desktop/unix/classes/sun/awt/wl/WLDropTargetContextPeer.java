@@ -82,8 +82,9 @@ public class WLDropTargetContextPeer extends SunDropTargetContextPeer {
             return;
         }
         var peer = (WLComponentPeer) AWTAccessor.getComponentAccessor().getPeer(currentTarget);
-        var x = peer.surfaceUnitsToJavaUnits((int) currentX);
-        var y = peer.surfaceUnitsToJavaUnits((int) currentY);
+        final WLScale scale = peer.getScale();
+        var x = scale.surfaceToJavaPosition((int) currentX);
+        var y = scale.surfaceToJavaPosition((int) currentY);
         var actions = WLDataDevice.waylandActionsToJava(currentOffer.getSourceActions());
         int dropAction = 0;
 

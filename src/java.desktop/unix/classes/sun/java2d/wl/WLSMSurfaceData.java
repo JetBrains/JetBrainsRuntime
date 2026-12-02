@@ -40,6 +40,7 @@ import java.util.Objects;
 
 import sun.awt.AWTAccessor;
 import sun.awt.wl.WLComponentPeer;
+import sun.awt.wl.WLGeometry;
 import sun.awt.wl.WLSMGraphicsConfig;
 import sun.java2d.BufferedSurfaceDataExt;
 import sun.java2d.SurfaceData;
@@ -98,9 +99,10 @@ public class WLSMSurfaceData extends SurfaceData implements BufferedSurfaceDataE
         Objects.requireNonNull(graphicsConfig);
 
         Window target = peer.getTarget() instanceof Window ? (Window) peer.getTarget() : null;
+        final WLGeometry geometry = peer.getGeometry();
         boolean perfCountersEnabled = target instanceof Window window && AWTAccessor.getWindowAccessor().countersEnabled(window);
         return new WLSMSurfaceData(target, peer, graphicsConfig,
-                peer.getBufferWidth(), peer.getBufferHeight(),
+                geometry.pixelWidth(), geometry.pixelHeight(),
                 graphicsConfig.getWlShmFormat(), perfCountersEnabled);
     }
 
