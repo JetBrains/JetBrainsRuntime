@@ -49,8 +49,7 @@ public record WLOutputState(
         int logicalHeight,
         int dpiX,
         int dpiY,
-        int scale,
-        double effectiveScale,
+        WLScale scale,
         int refreshMilliHz
 ) {
     Dimension physicalSizeMm() {
@@ -78,8 +77,8 @@ public record WLOutputState(
         return new Rectangle(
                 logicalX,
                 logicalY,
-                Region.clipRound(logicalWidth * effectiveScale),
-                Region.clipRound(logicalHeight * effectiveScale)
+                Region.clipRound(logicalWidth * scale.effective()),
+                Region.clipRound(logicalHeight * scale.effective())
         );
     }
 }

@@ -97,7 +97,8 @@ public class DefaultFrameDecoration extends FullFrameDecorationHelper {
 
     @Override
     public Rectangle getTitleBarBounds() {
-        return new Rectangle(0, 0, peer.getWidth(), HEIGHT);
+        final WLGeometry geometry = peer.getGeometry();
+        return new Rectangle(0, 0, geometry.javaWidth(), HEIGHT);
     }
 
     @Override
@@ -107,7 +108,8 @@ public class DefaultFrameDecoration extends FullFrameDecorationHelper {
 
     @Override
     protected Rectangle getCloseButtonBounds() {
-        int x = peer.getWidth() - BUTTON_SIZE - BUTTONS_RIGHT_PADDING - BORDER_SIZE;
+        final WLGeometry geometry = peer.getGeometry();
+        int x = geometry.javaWidth() - BUTTON_SIZE - BUTTONS_RIGHT_PADDING - BORDER_SIZE;
         int y = (int) Math.floor((HEIGHT - BUTTON_SIZE + 1f) / 2);
         return new Rectangle(x, y, BUTTON_SIZE, BUTTON_SIZE);
     }
@@ -115,8 +117,9 @@ public class DefaultFrameDecoration extends FullFrameDecorationHelper {
     @Override
     protected Rectangle getMaximizeButtonBounds() {
         if (!hasMaximizeButton()) return null;
+        final WLGeometry geometry = peer.getGeometry();
 
-        int x = peer.getWidth() - BUTTON_SIZE * 2 - BUTTONS_RIGHT_PADDING
+        int x = geometry.javaWidth() - BUTTON_SIZE * 2 - BUTTONS_RIGHT_PADDING
                 - BUTTONS_PADDING - BORDER_SIZE;
         int y = (int) Math.floor((HEIGHT - BUTTON_SIZE + 1f) / 2);
         return x > 0 ? new Rectangle(x, y, BUTTON_SIZE, BUTTON_SIZE) : null;
@@ -125,8 +128,9 @@ public class DefaultFrameDecoration extends FullFrameDecorationHelper {
     @Override
     protected Rectangle getMinimizeButtonBounds() {
         if (!hasMinimizeButton()) return null;
+        final WLGeometry geometry = peer.getGeometry();
 
-        int x = peer.getWidth() - BUTTON_SIZE * 3 - BUTTONS_RIGHT_PADDING
+        int x = geometry.javaWidth() - BUTTON_SIZE * 3 - BUTTONS_RIGHT_PADDING
                 - BUTTONS_PADDING * 2 - BORDER_SIZE;
         int y = (int) Math.floor((HEIGHT - BUTTON_SIZE + 1f) / 2);
         return x > 0 ? new Rectangle(x, y, BUTTON_SIZE, BUTTON_SIZE) : null;
@@ -139,7 +143,8 @@ public class DefaultFrameDecoration extends FullFrameDecorationHelper {
 
     @Override
     protected boolean pressedInDragStartArea(Point p) {
-        return p != null && p.y >= 0 && p.y < HEIGHT && p.x >= 0 && p.x < peer.getWidth() - getButtonSpaceWidth();
+        final WLGeometry geometry = peer.getGeometry();
+        return p != null && p.y >= 0 && p.y < HEIGHT && p.x >= 0 && p.x < geometry.javaWidth() - getButtonSpaceWidth();
     }
 
     private int getButtonSpaceWidth() {
@@ -215,8 +220,9 @@ public class DefaultFrameDecoration extends FullFrameDecorationHelper {
 
     @Override
     protected void paintBorder(Graphics2D g2d) {
-        int width = peer.getWidth();
-        int height = peer.getHeight();
+        final WLGeometry geometry = peer.getGeometry();
+        int width = geometry.javaWidth();
+        int height = geometry.javaHeight();
         g2d.setColor(getBorderColor(isActive()));
         g2d.setStroke(new BasicStroke(BORDER_SIZE));
         g2d.drawRect(0, 0, width, height);
@@ -224,8 +230,9 @@ public class DefaultFrameDecoration extends FullFrameDecorationHelper {
 
     @Override
     protected void paintTitleBar(Graphics2D g) {
+        final WLGeometry geometry = peer.getGeometry();
         boolean active = isActive();
-        int width = peer.getWidth();
+        int width = geometry.javaWidth();
         String title = peer.getTitle();
         Color foregroundColor = getForeground(active);
 

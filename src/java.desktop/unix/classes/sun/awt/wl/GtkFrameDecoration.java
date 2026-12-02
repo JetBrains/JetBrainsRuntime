@@ -76,22 +76,24 @@ public class GtkFrameDecoration extends FullFrameDecorationHelper {
     @Override
     public void paint(Graphics g) {
         // Determine buttons' bounds, etc.
-        nativePrePaint(nativePtr, peer.getWidth(), peer.getHeight());
+        final WLGeometry geometry = peer.getGeometry();
+        nativePrePaint(nativePtr, geometry.javaWidth(), geometry.javaHeight());
         if (titleBarHeight > 0
-                && peer.getWidth() >= titleBarMinWidth && peer.getHeight() >= titleBarHeight) {
+                && geometry.javaWidth() >= titleBarMinWidth && geometry.javaHeight() >= titleBarHeight) {
             super.paint(g);
         }
     }
 
     @Override
     protected void paintTitleBar(Graphics2D g2d) {
-        int width = peer.getWidth();
+        final WLGeometry geometry = peer.getGeometry();
+        int width = geometry.javaWidth();
         int height = titleBarHeight;
 
         assert width >= titleBarMinWidth : "The frame width is too small to display the title bar";
-        assert peer.getHeight() >= titleBarHeight : "The frame height is too small to display the title bar";
+        assert geometry.javaHeight() >= titleBarHeight : "The frame height is too small to display the title bar";
 
-        double scale = ((WLGraphicsConfig) peer.getGraphicsConfiguration()).getEffectiveScale();
+        double scale = ((WLGraphicsConfig) peer.getGraphicsConfiguration()).getScale().effective();
         g2d.setBackground(new Color(0, true));
         g2d.clearRect(0, 0, width, height);
         int nativeW = (int) Math.ceil(width * scale);
@@ -128,7 +130,8 @@ public class GtkFrameDecoration extends FullFrameDecorationHelper {
 
     @Override
     protected boolean pressedInDragStartArea(Point p) {
-        if (p.x <= 0 || p.x >= peer.getWidth() || p.y <= 0 || p.y >= titleBarHeight) return false;
+        final WLGeometry geometry = peer.getGeometry();
+        if (p.x <= 0 || p.x >= geometry.javaWidth() || p.y <= 0 || p.y >= titleBarHeight) return false;
 
         var b1 = getMinimizeButtonBounds();
         if (b1 != null && b1.contains(p)) return false;
@@ -159,7 +162,8 @@ public class GtkFrameDecoration extends FullFrameDecorationHelper {
 
     @Override
     public Rectangle getTitleBarBounds() {
-        return new Rectangle(0, 0, peer.getWidth(), titleBarHeight);
+        final WLGeometry geometry = peer.getGeometry();
+        return new Rectangle(0, 0, geometry.javaWidth(), titleBarHeight);
     }
 
     @Override
