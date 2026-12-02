@@ -423,7 +423,6 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
             this.visible = v;
         }
-        final WLGeometry geometry = this.getGeometry();
         if (v) {
             String title = getTitle();
             boolean isWlPopup = targetIsWlPopup();
@@ -442,6 +441,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
                 acc.setGraphicsConfiguration(target, gc);
             }
 
+            final WLGeometry geometry = this.getGeometry();
             Dimension thisSurfaceSize = geometry.surfaceSize();
 
             int state = (target instanceof Frame frame)
@@ -1205,7 +1205,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     public boolean updateGraphicsData(GraphicsConfiguration gc) {
         final WLScale newScale = ((WLGraphicsConfig)gc).getScale();
 
-        updateGeometry(g -> g.withScale(newScale));
+        updateGeometry(g -> g.scale().equals(newScale) ? g : g.withScale(newScale));
 
         updateSurfaceData();
         postPaintEvent();
