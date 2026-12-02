@@ -142,8 +142,8 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
             if (gd == null) {
                 continue;
             }
-            if (gd.getDisplayScale() > scale) {
-                scale = gd.getDisplayScale();
+            if (gd.getScale().display() > scale) {
+                scale = gd.getScale().display();
                 result = gd;
             }
         }
@@ -248,12 +248,12 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
         if (gd != null) {
             gd.updateConfiguration(state);
             if (LogDisplay.ENABLED) {
-                LogDisplay.CHANGED.log(output.getUniqueId(), gd.getBounds(), gd.getEffectiveScale());
+                LogDisplay.CHANGED.log(output.getUniqueId(), gd.getBounds(), gd.getScale().effective());
             }
         } else {
             gd = WLGraphicsDevice.createWithOutputState(output, state);
             if (LogDisplay.ENABLED) {
-                LogDisplay.ADDED.log(output.getUniqueId(), gd.getBounds(), gd.getEffectiveScale());
+                LogDisplay.ADDED.log(output.getUniqueId(), gd.getBounds(), gd.getScale().effective());
             }
             synchronized (devices) {
                 devices.add(gd);
@@ -271,7 +271,7 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
             WLGraphicsDevice gd = deviceForOutput(output);
             if (gd != null) {
                 if (LogDisplay.ENABLED) {
-                    LogDisplay.REMOVED.log(output.getUniqueId(), gd.getBounds(), gd.getEffectiveScale());
+                    LogDisplay.REMOVED.log(output.getUniqueId(), gd.getBounds(), gd.getScale().effective());
                 }
                 synchronized (devices) {
                     devices.remove(gd);
@@ -373,7 +373,7 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
                 j++;
 
                 info[j][0] = String.format("Display #%d logical scale", i);
-                info[j][1] = String.format("%d (%.2f)", gd.getDisplayScale(), gc.getEffectiveScale());
+                info[j][1] = String.format("%d (%.2f)", gd.getScale().display(), gc.getScale().effective());
                 info[j][2] = "wl_output scale and effective scale factor";
                 j++;
 

@@ -313,8 +313,8 @@ record WLInputState(WLPointerEvent eventWithSurface,
         final int mouseSurfaceDeltaX = newEvent.getSurfaceX() - pointerButtonPressedEvent.surfaceX;
         final int mouseSurfaceDeltaY = newEvent.getSurfaceY() - pointerButtonPressedEvent.surfaceY;
         final WLComponentPeer peer = peerForPointerEvents();
-        final int mouseDeltaX = peer != null ? peer.surfaceUnitsToJavaUnits(mouseSurfaceDeltaX) : mouseSurfaceDeltaX;
-        final int mouseDeltaY = peer != null ? peer.surfaceUnitsToJavaUnits(mouseSurfaceDeltaY) : mouseSurfaceDeltaY;
+        final int mouseDeltaX = peer != null ? peer.getScale().surfaceToJavaPosition(mouseSurfaceDeltaX) : mouseSurfaceDeltaX;
+        final int mouseDeltaY = peer != null ? peer.getScale().surfaceToJavaPosition(mouseSurfaceDeltaY) : mouseSurfaceDeltaY;
         final int mouseDeltaSquared = mouseDeltaX * mouseDeltaX + mouseDeltaY * mouseDeltaY;
         final int mouseDeltaThreshold = WLToolkit.getMulticlickMouseMoveThresholdJavaUnits();
         return mouseDeltaSquared <= (mouseDeltaThreshold * mouseDeltaThreshold);
@@ -370,7 +370,7 @@ record WLInputState(WLPointerEvent eventWithSurface,
             return x;
         } else {
             WLComponentPeer peer = peerForPointerEvents();
-            return peer == null ? x : peer.surfaceUnitsToJavaUnits(x);
+            return peer == null ? x : peer.getScale().surfaceToJavaPosition(x);
         }
     }
 
@@ -380,7 +380,7 @@ record WLInputState(WLPointerEvent eventWithSurface,
             return y;
         } else {
             WLComponentPeer peer = peerForPointerEvents();
-            return peer == null ? y : peer.surfaceUnitsToJavaUnits(y);
+            return peer == null ? y : peer.getScale().surfaceToJavaPosition(y);
         }
     }
 
@@ -405,10 +405,11 @@ record WLInputState(WLPointerEvent eventWithSurface,
             int y = getPointerY();
             WLComponentPeer peer = peerForPointerEvents();
             if (peer != null) {
+                final WLGeometry geometry = peer.getGeometry();
                 return x >= 0
-                        && x < peer.getWidth()
+                        && x < geometry.javaWidth()
                         && y >= 0
-                        && y < peer.getHeight();
+                        && y < geometry.javaHeight();
             }
         }
         return true;

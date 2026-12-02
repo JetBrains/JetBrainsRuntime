@@ -166,9 +166,8 @@ public abstract class FullFrameDecorationHelper extends FrameDecoration {
     public void paint(Graphics g) {
         assert isRepaintNeeded() : "paint() called when no repaint needed";
 
-        int width = peer.getWidth();
-        int height = peer.getHeight();
-        if (width <= 0 || height <= 0) return;
+        final WLGeometry geometry = peer.getGeometry();
+        if (geometry.javaWidth() <= 0 || geometry.javaHeight() <= 0) return;
 
         Graphics2D g2d = (Graphics2D) g;
         paintBorder(g2d);

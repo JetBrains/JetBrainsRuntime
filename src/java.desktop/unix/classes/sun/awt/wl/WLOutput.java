@@ -35,7 +35,6 @@ import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.Predicate;
 
 public class WLOutput {
     private static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLOutput");
@@ -479,8 +478,7 @@ public class WLOutput {
                     logicalPosition.x, logicalPosition.y,
                     logicalSize.width, logicalSize.height,
                     dpi.width, dpi.height,
-                    this.scale,
-                    WLGraphicsEnvironment.effectiveScaleFrom(this.scale),
+                    new WLScale(this.scale, WLGraphicsEnvironment.effectiveScaleFrom(this.scale)),
                     this.refreshMilliHz
             );
         }

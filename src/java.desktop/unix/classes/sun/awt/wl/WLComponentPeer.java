@@ -64,7 +64,6 @@ import java.awt.GraphicsConfiguration;
 import java.awt.Image;
 import java.awt.Point;
 import java.awt.Rectangle;
-import java.awt.RenderingHints;
 import java.awt.SystemColor;
 import java.awt.Toolkit;
 import java.awt.Window;
@@ -77,19 +76,16 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.awt.event.PaintEvent;
 import java.awt.event.WindowEvent;
-import java.awt.image.BufferedImage;
 import java.awt.image.ColorModel;
-import java.awt.image.ConvolveOp;
-import java.awt.image.Kernel;
 import java.awt.image.VolatileImage;
 import java.awt.peer.ComponentPeer;
 import java.awt.peer.ContainerPeer;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     protected static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLComponentPeer");
@@ -111,7 +107,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     private Color background; // protected by stateLock
     protected SurfaceData surfaceData; // accessed under AWT lock
     private WLMainSurface wlSurface; // accessed under AWT lock
-    private Shadow shadow; // accessed under AWT lock
+    private WLShadow shadow; // accessed under AWT lock
     private final WLRepaintArea paintArea;
     private boolean paintPending = false; // protected by stateLock
     private boolean isLayouting = false; // protected by stateLock
@@ -120,9 +116,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     private boolean isActive = false;  // protected by stateLock
     private boolean isFullscreen = false;  // protected by stateLock
     private boolean sizeIsBeingConfigured = false; // protected by stateLock
-    private int displayScale; // protected by stateLock
-    private double effectiveScale; // protected by stateLock
-    private final WLSize wlSize = new WLSize();
+    private volatile WLGeometry wlGeometry = null; // writes protected by stateLock
     private boolean repositionPopup = false; // protected by stateLock
     private boolean resizePending = false; // protected by stateLock
     private Point compositorProvidedPopupOffset = null; // in Wayland surface units, protected by stateLock
@@ -182,36 +176,31 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         this.kwinAppId = WLKWinHelperState.isEnabled() ? WLKWinHelper.generateAppID() : null;
         this.background = target.isBackgroundSet() ? target.getBackground() : SystemColor.window;
         Dimension size = constrainSize(target.getBounds().getSize());
-        final WLGraphicsConfig config = (WLGraphicsConfig) target.getGraphicsConfiguration();
-        displayScale = config.getDisplayScale();
-        effectiveScale = config.getEffectiveScale();
-        wlSize.deriveFromJavaSize(size.width, size.height);
-        surfaceData = config.createSurfaceData(this);
+        final WLGraphicsConfig gc = (WLGraphicsConfig) target.getGraphicsConfiguration();
+        final WLScale scale = gc.getScale();
+        wlGeometry = new WLGeometry(scale).withJavaSize(size.width, size.height);
+        surfaceData = gc.createSurfaceData(this);
         nativePtr = nativeCreateFrame();
         paintArea = new WLRepaintArea();
         if (log.isLoggable(Level.FINE)) {
-            log.fine("WLComponentPeer: target=" + target + " with size=" + wlSize);
+            log.fine("WLComponentPeer: target=" + target + " with geometry=" + wlGeometry);
         }
 
         if (dropShadow && shadowEnabled && componentShadowEnabled(target)) {
-            shadow = new ShadowImpl(targetIsWlPopup() ? ShadowImage.POPUP_SHADOW_SIZE : ShadowImage.WINDOW_SHADOW_SIZE);
+            shadow = new WLShadowImpl(
+                    targetIsWlPopup() ? WLShadowImage.POPUP_SHADOW_SIZE : WLShadowImage.WINDOW_SHADOW_SIZE,
+                    wlGeometry, gc);
         } else {
-            shadow = new NilShadow();
+            shadow = new WLNilShadow();
         }
     }
 
-    int getDisplayScale() {
-        synchronized (getStateLock()) {
-            return displayScale;
-        }
+    public WLGeometry getGeometry() {
+        return wlGeometry;
     }
 
-    public int getWidth() {
-        return wlSize.getJavaWidth();
-    }
-
-    public int getHeight() {
-        return wlSize.getJavaHeight();
+    public WLScale getScale() {
+        return wlGeometry.scale();
     }
 
     public Color getBackground() {
@@ -232,7 +221,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     void postPaintEvent() {
         if (isVisible()) {
-            postPaintEvent(0, 0, getWidth(), getHeight());
+            final WLGeometry geometry = this.getGeometry();
+            postPaintEvent(0, 0, geometry.javaWidth(), geometry.javaHeight());
         }
     }
 
@@ -387,23 +377,25 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         // NB: all the coordinates are in the "surface" space as consumed by Wayland,
         //     not in pixels and not in the Java units.
 
+        final WLGeometry geometry = this.getGeometry();
+
         Point popupOnScreen = popup.getLocation();
         Point toplevelOnScreen = toplevel.getLocationOnScreen();
         Point popupOnToplevel = new Point(popupOnScreen.x - toplevelOnScreen.x, popupOnScreen.y - toplevelOnScreen.y);
-        Point offsetFromToplevel = javaUnitsToSurfaceUnits(popupOnToplevel);
+        Point offsetFromToplevel = geometry.scale().javaToSurface(popupOnToplevel);
         var popupBounds = new Rectangle(
                 offsetFromToplevel.x,
                 offsetFromToplevel.y,
-                wlSize.getSurfaceWidth(),
-                wlSize.getSurfaceHeight());
+                geometry.surfaceWidth(),
+                geometry.surfaceHeight());
         var safeToplevelBounds = toplevel.getSize();
         safeToplevelBounds.height -= 1;
         safeToplevelBounds.width -= 1;
         var safePopupBounds = new Rectangle(
                 0,
                 0,
-                javaUnitsToSurfaceUnits(safeToplevelBounds.width),
-                javaUnitsToSurfaceUnits(safeToplevelBounds.height));
+                geometry.scale().javaToSurfacePosition(safeToplevelBounds.width),
+                geometry.scale().javaToSurfacePosition(safeToplevelBounds.height));
         if (!safePopupBounds.intersects(popupBounds)) {
             // Many Wayland compositors will immediately send popup_done to a popup that attempts to
             // go outside the parent surface's bounds.
@@ -449,8 +441,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
                 acc.setGraphicsConfiguration(target, gc);
             }
 
-            int thisWidth = javaUnitsToSurfaceSize(getWidth());
-            int thisHeight = javaUnitsToSurfaceSize(getHeight());
+            final WLGeometry geometry = this.getGeometry();
+            Dimension thisSurfaceSize = geometry.surfaceSize();
 
             int state = (target instanceof Frame frame)
                     ? frame.getExtendedState()
@@ -469,19 +461,20 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
                     Window toplevel = getToplevelFor(popup.getParent());
                     Point nativeLocation = nativeLocationForPopup(popup, toplevel);
                     nativeCreatePopup(nativePtr, getNativePtrFor(toplevel), wlSurfacePtr,
-                            thisWidth, thisHeight, nativeLocation.x, nativeLocation.y, isUnconstrained);
+                            thisSurfaceSize.width, thisSurfaceSize.height,
+                            nativeLocation.x, nativeLocation.y, isUnconstrained);
                 } else {
                     String appId = kwinAppId != null ? kwinAppId : WLToolkit.getApplicationID();
                     nativeCreateWindow(nativePtr, getParentNativePtr(target), wlSurfacePtr,
                             isMaximized, isMinimized, title, appId);
-                    int xNative = javaUnitsToSurfaceUnits(target.getX());
-                    int yNative = javaUnitsToSurfaceUnits(target.getY());
+                    int xNative = geometry.scale().javaToSurfacePosition(target.getX());
+                    int yNative = geometry.scale().javaToSurfacePosition(target.getY());
                     setLocationOfToplevel(xNative, yNative);
                 }
 
                 notifyNativeWindowCreated(nativePtr);
 
-                shadow.createSurface();
+                shadow.createSurface(wlSurface);
 
                 // From xdg-shell.xml: "After creating a role-specific object and
                 // setting it up, the client must perform an initial commit
@@ -529,12 +522,34 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         return window.getType() == Window.Type.POPUP;
     }
 
+    protected WLGeometry[] updateGeometry(UnaryOperator<WLGeometry> f) {
+        WLGeometry oldGeometry;
+        WLGeometry newGeometry;
+        synchronized (getStateLock()) {
+            oldGeometry = this.wlGeometry;
+            newGeometry = f.apply(oldGeometry);
+            this.wlGeometry = newGeometry;
+            if (!oldGeometry.equals(newGeometry)) {
+                shadow.resize(newGeometry);
+            }
+        }
+        if (!oldGeometry.equals(newGeometry)) {
+            if (log.isLoggable(PlatformLogger.Level.FINE)) {
+                log.fine(String.format("%s is resizing its buffer to %dx%d pixels",
+                        this, newGeometry.pixelWidth(), newGeometry.pixelHeight()));
+            }
+        }
+        return new WLGeometry[]{oldGeometry, newGeometry};
+    }
+
     void updateSurfaceData() {
         performLocked(() -> {
+            final WLGeometry geometry = this.getGeometry();
+            WLGraphicsConfig gc = (WLGraphicsConfig) getGraphicsConfiguration();
             SurfaceData.convertTo(WLSurfaceDataExt.class, surfaceData).revalidate(
-                    getGraphicsConfiguration(), getBufferWidth(), getBufferHeight(), getDisplayScale());
+                    gc, geometry.pixelWidth(), geometry.pixelHeight(), geometry.scale().display());
 
-            shadow.updateSurfaceData();
+            shadow.updateSurfaceData(gc);
         });
 
         // When a Swing buffer strategy is active, it may blit a smaller backing buffer on
@@ -544,9 +559,10 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     }
 
     private void clearWindow() {
+        final WLGeometry geometry = this.getGeometry();
         var g = getGraphics(surfaceData, null, background, null);
         try {
-            g.clearRect(0, 0, getWidth(), getHeight());
+            g.clearRect(0, 0, geometry.javaWidth(), geometry.javaHeight());
         } finally {
             g.dispose();
         }
@@ -567,9 +583,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     }
 
     private void doRepositionPopup() {
-        int surfaceWidth = wlSize.getSurfaceWidth();
-        int surfaceHeight = wlSize.getSurfaceHeight();
-        doRepositionPopup(surfaceWidth, surfaceHeight);
+        final WLGeometry geometry = this.getGeometry();
+        doRepositionPopup(geometry.surfaceWidth(), geometry.surfaceHeight());
     }
 
     @Override
@@ -578,17 +593,18 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         // Note: must be called after a buffer of proper size has been attached to the surface,
         // but the surface has not yet been committed. Otherwise, the sizes will get out of sync,
         // which may result in visual artifacts.
-        int surfaceWidth = wlSize.getSurfaceWidth();
-        int surfaceHeight = wlSize.getSurfaceHeight();
+        final WLGeometry geometry = this.getGeometry();
+        int surfaceWidth = geometry.surfaceWidth();
+        int surfaceHeight = geometry.surfaceHeight();
         Dimension minSize = getMinimumSize();
         if (target.isMinimumSizeSet()) {
             Dimension targetMinSize = target.getMinimumSize();
             minSize.width = Math.max(minSize.width, targetMinSize.width);
             minSize.height = Math.max(minSize.height, targetMinSize.height);
         }
-        Dimension surfaceMinSize = javaUnitsToSurfaceSize(constrainSize(minSize));
+        Dimension surfaceMinSize = geometry.scale().javaToSurface(constrainSize(minSize));
         Dimension maxSize = target.isMaximumSizeSet() ? target.getMaximumSize() : null;
-        Dimension surfaceMaxSize = maxSize != null ? javaUnitsToSurfaceSize(constrainSize(maxSize)) : null;
+        Dimension surfaceMaxSize = maxSize != null ? geometry.scale().javaToSurface(constrainSize(maxSize)) : null;
 
         wlSurface.updateSurfaceSize(surfaceWidth, surfaceHeight);
         nativeSetWindowGeometry(nativePtr, 0, 0, surfaceWidth, surfaceHeight);
@@ -613,7 +629,9 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     void configureWLSurface() {
         if (log.isLoggable(PlatformLogger.Level.FINE)) {
-            log.fine(String.format("%s is configured to %dx%d pixels", this, getBufferWidth(), getBufferHeight()));
+            final WLGeometry geometry = this.getGeometry();
+            log.fine(String.format("%s is configured to %dx%d pixels", this,
+                    geometry.pixelWidth(), geometry.pixelHeight()));
         }
         updateSurfaceData();
     }
@@ -760,11 +778,13 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         boolean isPopup = targetIsWlPopup();
         boolean postedComponentMoved = false;
 
+
         if (positionChanged && isVisible() && !isPopup) {
+            final WLGeometry geometry = this.getGeometry();
             // Wayland provides the ability to programmatically change the location of popups,
             // but not top-level windows. So we can only ask robot to do that.
-            int newXNative = javaUnitsToSurfaceUnits(newX);
-            int newYNative = javaUnitsToSurfaceUnits(newY);
+            int newXNative = geometry.scale().javaToSurfacePosition(newX);
+            int newYNative = geometry.scale().javaToSurfacePosition(newY);
             postedComponentMoved = performLocked(() -> setLocationOfToplevel(newXNative, newYNative), () -> false);
         }
 
@@ -782,19 +802,13 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         boolean sizeActuallyChanged = false;
         if (sizeChanged) {
             if (!isSizeBeingConfigured()) {
-                synchronized (getStateLock()) {
-                    Dimension oldDims = wlSize.surfaceSize.getSize();
-                    wlSize.deriveFromJavaSize(newSize.width, newSize.height);
-                    if (!oldDims.equals(wlSize.surfaceSize)) {
-                        sizeActuallyChanged = true;
-                    }
+                final WLGeometry[] temp = updateGeometry(g -> g.withJavaSize(newSize.width, newSize.height));
+                final WLGeometry oldGeometry = temp[0];
+                final WLGeometry newGeometry = temp[1];
+                if (!oldGeometry.surfaceSize().equals(newGeometry.surfaceSize())) {
+                    sizeActuallyChanged = true;
                 }
-                shadow.resizeToParentWindow();
                 markResizePending();
-            }
-            if (log.isLoggable(PlatformLogger.Level.FINE)) {
-                log.fine(String.format("%s is resizing its buffer to %dx%d pixels",
-                        this, getBufferWidth(), getBufferHeight()));
             }
             updateSurfaceData();
             layout();
@@ -823,20 +837,6 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     private void setSizeIsBeingConfigured(boolean value) {
         synchronized (getStateLock()) {
             sizeIsBeingConfigured = value;
-        }
-    }
-
-    public int getBufferWidth() {
-        return wlSize.getPixelWidth();
-    }
-
-    public int getBufferHeight() {
-        return wlSize.getPixelHeight();
-    }
-
-    public Rectangle getBufferBounds() {
-        synchronized (getStateLock()) {
-            return new Rectangle(getBufferWidth(), getBufferHeight());
         }
     }
 
@@ -1046,9 +1046,10 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         // So 'serial' must appertain to such an event.
 
         assert serial != 0 : "The serial number of the event requesting the window menu must be non-zero";
+        final WLGeometry geometry = this.getGeometry();
 
-        int xNative = javaUnitsToSurfaceUnits(x);
-        int yNative = javaUnitsToSurfaceUnits(y);
+        int xNative = geometry.scale().javaToSurfacePosition(x);
+        int yNative = geometry.scale().javaToSurfacePosition(y);
         performLocked(() -> nativeShowWindowMenu(serial, nativePtr, xNative, yNative));
     }
 
@@ -1202,19 +1203,9 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     @Override
     public boolean updateGraphicsData(GraphicsConfiguration gc) {
-        final int newScale = ((WLGraphicsConfig)gc).getDisplayScale();
+        final WLScale newScale = ((WLGraphicsConfig)gc).getScale();
 
-        synchronized (getStateLock()) {
-            if (newScale != displayScale) {
-                displayScale = newScale;
-                effectiveScale = ((WLGraphicsConfig)gc).getEffectiveScale();
-                wlSize.updateWithNewScale();
-                shadow.resizeToParentWindow();
-                if (log.isLoggable(PlatformLogger.Level.FINE)) {
-                    log.fine(String.format("%s is updating buffer to %dx%d pixels", this, getBufferWidth(), getBufferHeight()));
-                }
-            }
-        }
+        updateGeometry(g -> g.scale().equals(newScale) ? g : g.withScale(newScale));
 
         updateSurfaceData();
         postPaintEvent();
@@ -1747,70 +1738,6 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     }
 
     /**
-     * Converts a value in the Wayland surface-local coordinate system
-     * into the Java coordinate system.
-     */
-    int surfaceUnitsToJavaUnits(int value) {
-        if (!WLGraphicsEnvironment.isDebugScaleEnabled()) {
-            return value;
-        } else {
-            synchronized (getStateLock()) {
-                return (int)(value * displayScale / effectiveScale);
-            }
-        }
-    }
-
-    int surfaceUnitsToJavaSize(int value) {
-        if (!WLGraphicsEnvironment.isDebugScaleEnabled()) {
-            return value;
-        } else {
-            synchronized (getStateLock()) {
-                return (int) Math.ceil(value * displayScale / effectiveScale);
-            }
-        }
-    }
-
-    /**
-     * Converts a value in the Java coordinate system into the Wayland
-     * surface-local coordinate system.
-     */
-    public final int javaUnitsToSurfaceUnits(int value) {
-        if (!WLGraphicsEnvironment.isDebugScaleEnabled()) {
-            return value;
-        } else {
-            synchronized (getStateLock()) {
-                return (int) Math.floor(value * effectiveScale / displayScale);
-            }
-        }
-    }
-
-    public final int javaUnitsToSurfaceSize(int value) {
-        if (!WLGraphicsEnvironment.isDebugScaleEnabled()) {
-            return value;
-        } else {
-            synchronized (getStateLock()) {
-                return (int) Math.ceil(value * effectiveScale / displayScale);
-            }
-        }
-    }
-
-    Point javaUnitsToSurfaceUnits(Point p) {
-        return new Point(javaUnitsToSurfaceUnits(p.x), javaUnitsToSurfaceUnits(p.y));
-    }
-
-    Dimension javaUnitsToSurfaceSize(Dimension d) {
-        return new Dimension(javaUnitsToSurfaceSize(d.width), javaUnitsToSurfaceSize(d.height));
-    }
-
-    int javaUnitsToBufferUnits(int value) {
-        return (int) Math.floor(value * effectiveScale);
-    }
-
-    int javaSizeToBufferSize(int value) {
-        return (int) Math.ceil(value * effectiveScale);
-    }
-
-    /**
      * Converts a point in the device (screen) space into coordinates on this surface
      */
     Point convertPontFromDeviceSpace(int x, int y) {
@@ -1841,8 +1768,10 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
                 this.compositorProvidedPopupOffset = new Point(newSurfaceX, newSurfaceY);
             }
 
-            int newX = surfaceUnitsToJavaUnits(newSurfaceX);
-            int newY = surfaceUnitsToJavaUnits(newSurfaceY);
+
+            final WLGeometry geometry = this.getGeometry();
+            int newX = geometry.scale().surfaceToJavaPosition(newSurfaceX);
+            int newY = geometry.scale().surfaceToJavaPosition(newSurfaceY);
 
             // The popup location is in it toplevel's screen coordinate system, but what we've got is
             // the location relative to the toplevel. Let's convert:
@@ -1858,9 +1787,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         // From xdg-shell.xml: "If the width or height arguments are zero,
         // it means the client should decide its own window dimension".
         boolean clientDecidesDimension = newSurfaceWidth == 0 || newSurfaceHeight == 0;
-        boolean desiredSize =
-                (wlSize.javaSize.width == surfaceUnitsToJavaSize(newSurfaceWidth)
-                && wlSize.javaSize.height == surfaceUnitsToJavaSize(newSurfaceHeight));
+        WLGeometry geometry = this.getGeometry();
+        boolean desiredSize = geometry.surfaceWidth() == newSurfaceWidth && geometry.surfaceHeight() == newSurfaceHeight;
         boolean acceptNewSize = !resizePending() || maximized || desiredSize;
         if (!clientDecidesDimension && acceptNewSize) {
             changeSizeToConfigured(newSurfaceWidth, newSurfaceHeight);
@@ -1881,16 +1809,16 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             // Popups have their initial size communicated to Wayland even before they are shown,
             // so it is highly likely that they won't get the initial paint event because of
             // the size change from target.setSize() above.
-            repaintPeer(new Rectangle(0, 0, getWidth(), getHeight()));
+            geometry = this.getGeometry();
+            repaintPeer(new Rectangle(0, 0, geometry.javaWidth(), geometry.javaHeight()));
         }
     }
 
     private void changeSizeToConfigured(int newSurfaceWidth, int newSurfaceHeight) {
         resizeCompleted();
-        wlSize.deriveFromSurfaceSize(newSurfaceWidth, newSurfaceHeight);
-        shadow.resizeToParentWindow();
-        int newWidth = wlSize.getJavaWidth();
-        int newHeight = wlSize.getJavaHeight();
+        final WLGeometry newGeometry = updateGeometry(g -> g.withSurfaceSize(newSurfaceWidth, newSurfaceHeight))[1];
+        int newWidth = newGeometry.javaWidth();
+        int newHeight = newGeometry.javaHeight();
         try {
             setSizeIsBeingConfigured(true);
             performUnlocked(() -> target.setSize(newWidth, newHeight));
@@ -1948,9 +1876,10 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             return;
         }
 
+        final WLGeometry geometry = this.getGeometry();
         resetTargetLocationTo(
-                parentLocation.x + surfaceUnitsToJavaUnits(popupOffset.x),
-                parentLocation.y + surfaceUnitsToJavaUnits(popupOffset.y)
+                parentLocation.x + geometry.scale().surfaceToJavaPosition(popupOffset.x),
+                parentLocation.y + geometry.scale().surfaceToJavaPosition(popupOffset.y)
         );
     }
 
@@ -2028,379 +1957,6 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             result = result.getOwner();
         }
         return result;
-    }
-
-    private interface Shadow {
-        int getSize();
-        void updateSurfaceSize();
-        void resizeToParentWindow();
-        void createSurface();
-        void commitSurface();
-        void dispose();
-        void hide();
-        void updateSurfaceData();
-        void paint();
-        void commitSurfaceData();
-        void notifyConfigured(boolean active, boolean maximized, boolean fullscreen);
-    }
-
-    private static class ShadowImage {
-        private static final Color activeColor = new Color(0, 0, 0, 0xA0);
-        private static final Color inactiveColor = new Color(0, 0, 0, 0x40);
-        private static final Color popupColor = new Color(0, 0, 0, 0x40);
-
-        public static final int WINDOW_SHADOW_SIZE = 20;
-        public static final int POPUP_SHADOW_SIZE = 10;
-
-        public static final ShadowImage windowShadowActive = new ShadowImage(WINDOW_SHADOW_SIZE, activeColor);
-        public static final ShadowImage windowShadow = new ShadowImage(WINDOW_SHADOW_SIZE, inactiveColor);
-        public static final ShadowImage popupShadow = new ShadowImage(POPUP_SHADOW_SIZE, popupColor);
-
-        private final BufferedImage image;
-        private final int shadowSize;
-        private final Color color;
-
-        public ShadowImage(int shadowSize, Color color) {
-            this.shadowSize = shadowSize;
-            this.color = color;
-            image = create(shadowSize * 8, shadowSize * 8, shadowSize, shadowSize);
-        }
-
-        public static ShadowImage forSize(int size, boolean active) {
-            return switch (size) {
-                case WINDOW_SHADOW_SIZE -> active ? windowShadowActive : windowShadow;
-                case POPUP_SHADOW_SIZE -> popupShadow;
-                default -> throw new IllegalArgumentException("Invalid shadow size: " + size);
-            };
-        }
-
-        private BufferedImage create(int width, int height, int arc, int shadowSize) {
-            var shadow = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-            var g2d = shadow.createGraphics();
-            g2d.setColor(color);
-            g2d.fillRoundRect(shadowSize, shadowSize, width - 2 * shadowSize, height - 2 * shadowSize, arc, arc);
-
-            g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-            g2d.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION, RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY);
-            // Apply a Gaussian blur
-            float[] blurKernel = createBlurKernel(shadowSize);
-            ConvolveOp blurOp = new ConvolveOp(new Kernel(shadowSize, shadowSize, blurKernel), ConvolveOp.EDGE_NO_OP, null);
-            shadow = blurOp.filter(shadow, null);
-
-            g2d.dispose();
-            return shadow;
-        }
-
-        private float[] createBlurKernel(int size) {
-            float[] kernel = new float[size * size];
-            float value = 1.0f / (size * size);
-            Arrays.fill(kernel, value);
-            return kernel;
-        }
-
-        public void paintTo(SunGraphics2D g, int width, int height) {
-            // This is the size of the minimal square that fits a corner of the shadow
-            int size = (int) Math.ceil(shadowSize * 2.5);
-
-            if (width > 2 * size && height > 2 * size) {
-                g.setColor(color);
-                g.fillRect(size, size, width - 2 * size, height - 2 * size);
-            }
-
-            int lsize = size; // shadow width on the left
-            int rsize = size; // shadow width on the right
-            int tsize = size; // shadow height at the top
-            int bsize = size; // shadow height at the bottom
-            if (width <= 2 * size) {
-                lsize = shadowSize + (width - 2 * shadowSize + 1) / 2;
-                rsize = shadowSize + (width - 2 * shadowSize) / 2;
-            }
-
-            if (height <= 2 * size) {
-                tsize = shadowSize + (height - 2 * shadowSize + 1) / 2;
-                bsize = shadowSize + (height - 2 * shadowSize) / 2;
-            }
-
-            int shadowImageWidth = image.getWidth(null);
-            int shadowImageHeight = image.getHeight(null);
-            int horizGap = width - lsize - rsize;
-            int vertGap = height - tsize - bsize;
-
-            // top
-            g.copyImage(image, 0, 0, 0, 0, lsize, tsize, null, null);
-            g.clipRect(lsize, 0, horizGap, tsize);
-            for (int i = 0; i < horizGap / shadowSize + 1; i++) {
-                g.copyImage(image, lsize + i * shadowSize, 0, size, 0, shadowSize, tsize, null, null);
-            }
-            g.setClip(null);
-            g.copyImage(image, width - rsize, 0, shadowImageWidth - rsize, 0, rsize, tsize, null, null);
-
-            // bottom
-            g.copyImage(image, 0, height - bsize, 0, shadowImageHeight - bsize, lsize, bsize, null, null);
-            g.clipRect(lsize, height - bsize, horizGap, bsize);
-            for (int i = 0; i < horizGap / shadowSize + 1; i++) {
-                g.copyImage(image, lsize + i * shadowSize, height - bsize, size, shadowImageHeight - bsize, shadowSize, bsize, null, null);
-            }
-            g.setClip(null);
-            g.copyImage(image, width - rsize, height - bsize, shadowImageWidth - rsize, shadowImageHeight - bsize, rsize, bsize, null, null);
-
-            // left
-            g.clipRect(0, tsize, lsize, vertGap);
-            for (int i = 0; i < vertGap / shadowSize + 1; i++) {
-                g.copyImage(image, 0, tsize + shadowSize * i, 0, size, lsize, shadowSize, null, null);
-            }
-            g.setClip(null);
-
-            // right
-            g.clipRect(width - rsize, tsize, rsize, vertGap);
-            for (int i = 0; i < vertGap / shadowSize + 1; i++) {
-                g.copyImage(image, width - rsize, tsize + shadowSize * i, shadowImageWidth - rsize, size, rsize, shadowSize, null, null);
-            }
-            g.setClip(null);
-        }
-    }
-
-    private class ShadowImpl implements WLSurfaceSizeListener, Shadow {
-        private WLSubSurface shadowSurface; // protected by AWT lock
-        private SurfaceData shadowSurfaceData;  // protected by AWT lock
-        private boolean needsRepaint = true;  // protected by AWT lock
-        private final int shadowSize;
-        private final WLSize shadowWlSize = new WLSize(); // protected by stateLock
-        private boolean isActive;  // protected by AWT lock
-
-        public ShadowImpl(int shadowSize) {
-            this.shadowSize = shadowSize;
-            shadowWlSize.deriveFromJavaSize(wlSize.getJavaWidth() + shadowSize * 2, wlSize.getJavaHeight() + shadowSize * 2);
-            shadowSurfaceData = ((WLGraphicsConfig) getGraphicsConfiguration()).createSurfaceData(this, shadowWlSize.getPixelWidth(), shadowWlSize.getPixelHeight());
-        }
-
-        public int getSize() {
-            return shadowSize;
-        }
-
-        @Override
-        public void updateSurfaceSize() {
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            shadowSurface.updateSurfaceSize(shadowWlSize.getSurfaceWidth(), shadowWlSize.getSurfaceHeight());
-        }
-
-        public void resizeToParentWindow() {
-            synchronized (getStateLock()) {
-                shadowWlSize.deriveFromJavaSize(wlSize.getJavaWidth() + 2 * shadowSize, wlSize.getJavaHeight() + 2 * shadowSize);
-            }
-        }
-
-        public void createSurface() {
-            assert shadowSurface == null : "The shadow surface must not be created twice";
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            int shadowOffset = -javaUnitsToSurfaceUnits(shadowSize);
-            shadowSurface = new WLSubSurface(wlSurface, shadowOffset, shadowOffset);
-        }
-
-        public void commitSurface() {
-            assert shadowSurface != null;
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            shadowSurface.commit();
-        }
-
-        public void dispose() {
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            if (shadowSurface != null) {
-                shadowSurface.dispose();
-                shadowSurface = null;
-            }
-
-            SurfaceData oldShadowData = shadowSurfaceData;
-            shadowSurfaceData = null;
-            if (oldShadowData != null) {
-                oldShadowData.invalidate();
-            }
-        }
-
-        public void hide() {
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            if (shadowSurface != null) {
-                shadowSurface.dispose();
-                shadowSurface = null;
-            }
-        }
-
-        public void updateSurfaceData() {
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            needsRepaint = true;
-            SurfaceData.convertTo(WLSurfaceDataExt.class, shadowSurfaceData).revalidate(
-                    getGraphicsConfiguration(), shadowWlSize.getPixelWidth(), shadowWlSize.getPixelHeight(), getDisplayScale());
-        }
-
-        public void paint() {
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            if (!needsRepaint) {
-                return;
-            }
-
-            int width = shadowWlSize.getJavaWidth();
-            int height = shadowWlSize.getJavaHeight();
-
-            var g = new SunGraphics2D(shadowSurfaceData, Color.BLACK, new Color(0, true), null);
-            try {
-                g.clearRect(0, 0, width, height);
-                ShadowImage.forSize(shadowSize, isActive).paintTo(g, width, height);
-            } finally {
-                g.dispose();
-            }
-
-            needsRepaint = false;
-        }
-
-        public void commitSurfaceData() {
-            SurfaceData.convertTo(BufferedSurfaceDataExt.class, shadowSurfaceData).commit();
-        }
-
-        public void notifyConfigured(boolean active, boolean maximized, boolean fullscreen) {
-            assert shadowSurface != null;
-            assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-
-            needsRepaint |= active ^ isActive;
-
-            isActive = active;
-            boolean showShadow = !fullscreen && !maximized;
-            if (showShadow) {
-                if (!shadowSurface.hasSurfaceData()) {
-                    shadowSurface.associateWithSurfaceData(shadowSurfaceData);
-                }
-            } else {
-                shadowSurface.hide();
-                needsRepaint = false;
-            }
-            shadowSurface.commit();
-        }
-    }
-
-    private static class NilShadow implements Shadow {
-        @Override public int getSize() { return 0; }
-        @Override public void updateSurfaceSize() { }
-        @Override public void resizeToParentWindow() { }
-        @Override public void createSurface() { }
-        @Override public void commitSurface() { }
-        @Override public void dispose() { }
-        @Override public void hide() { }
-        @Override public void updateSurfaceData() { }
-        @Override public void paint() { }
-        @Override public void commitSurfaceData() { }
-        @Override public void notifyConfigured(boolean active, boolean maximized, boolean fullscreen) { }
-    }
-
-    private class WLSize {
-        /**
-         * Represents the full size of the component in "client" units as returned by Component.getSize().
-         */
-        private final Dimension javaSize = new Dimension(); // in the client (Java) space, protected by stateLock
-
-        /**
-         * Represents the full size of the component in screen pixels.
-         * The SurfaceData associated with this component takes its size from this value.
-         */
-        private final Dimension pixelSize = new Dimension(); // in pixels, protected by stateLock
-
-        /**
-         * Represents the full size of the component in "surface-local" units;
-         * these are the units that Wayland uses in most of its API.
-         * Unless the debug scale is used (WLGraphicsEnvironment.isDebugScaleEnabled()), it is identical
-         * to javaSize.
-         */
-        private final Dimension surfaceSize = new Dimension(); // in surface units, protected by stateLock
-
-        void deriveFromJavaSize(int width, int height) {
-            synchronized (getStateLock()) {
-                javaSize.width = width;
-                javaSize.height = height;
-                pixelSize.width = (int) (width * effectiveScale);
-                pixelSize.height = (int) (height * effectiveScale);
-                surfaceSize.width = javaUnitsToSurfaceSize(width);
-                surfaceSize.height = javaUnitsToSurfaceSize(height);
-            }
-        }
-
-        void deriveFromSurfaceSize(int width, int height) {
-            synchronized (getStateLock()) {
-                javaSize.width = surfaceUnitsToJavaSize(width);
-                javaSize.height = surfaceUnitsToJavaSize(height);
-                pixelSize.width = width * displayScale;
-                pixelSize.height = height * displayScale;
-                surfaceSize.width = width;
-                surfaceSize.height = height;
-            }
-        }
-
-        void updateWithNewScale() {
-            synchronized (getStateLock()) {
-                pixelSize.width = (int)(javaSize.width * effectiveScale);
-                pixelSize.height = (int)(javaSize.height * effectiveScale);
-                surfaceSize.width = javaUnitsToSurfaceSize(javaSize.width);
-                surfaceSize.height = javaUnitsToSurfaceSize(javaSize.height);
-            }
-        }
-
-        boolean hasPixelSizeSet() {
-            synchronized (getStateLock()) {
-                return pixelSize.width > 0 && pixelSize.height > 0;
-            }
-        }
-
-        void setJavaSize(int width, int height) {
-            synchronized (getStateLock()) {
-                javaSize.width = width;
-                javaSize.height = height;
-            }
-        }
-
-        int getPixelWidth() {
-            synchronized (getStateLock()) {
-                return pixelSize.width;
-            }
-        }
-
-        int getPixelHeight() {
-            synchronized (getStateLock()) {
-                return pixelSize.height;
-            }
-        }
-
-        int getJavaWidth() {
-            synchronized (getStateLock()) {
-                return javaSize.width;
-            }
-        }
-
-        int getJavaHeight() {
-            synchronized (getStateLock()) {
-                return javaSize.height;
-            }
-        }
-
-        int getSurfaceWidth() {
-            synchronized (getStateLock()) {
-                return surfaceSize.width;
-            }
-        }
-
-        int getSurfaceHeight() {
-            synchronized (getStateLock()) {
-                return surfaceSize.height;
-            }
-        }
-
-        public String toString() {
-            return "WLSize[client=" + javaSize + ", pixel=" + pixelSize + ", surface=" + surfaceSize + "]";
-        }
     }
 
     public void repaintPeer(Rectangle r) {
