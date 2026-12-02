@@ -1306,7 +1306,10 @@ jvmtiError VM_EnhancedRedefineClasses::load_new_class_versions_single_step(Old2N
     if (not_changed) {
       redefinition_flags = Klass::NoRedefinition;
     } else {
-      redefinition_flags = calculate_redefinition_flags(new_class, old_2_new_klass_map);
+      jvmtiError err = calculate_redefinition_flags(new_class, old_2_new_klass_map, &redefinition_flags);
+      if (err != JVMTI_ERROR_NONE) {
+        return err;
+      }
       if (redefinition_flags >= Klass::RemoveSuperType) {
         return JVMTI_ERROR_UNSUPPORTED_REDEFINITION_HIERARCHY_CHANGED;
       }
@@ -1339,8 +1342,9 @@ jvmtiError VM_EnhancedRedefineClasses::load_new_class_versions_single_step(Old2N
 }
 
  // Calculated the difference between new and old class  (field change, method change, supertype change, ...).
-int VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlass* new_class,
-                                                             Old2NewKlassMap* old_2_new_klass_map) {
+jvmtiError VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlass* new_class,
+                                                                    Old2NewKlassMap* old_2_new_klass_map,
+                                                                    int* redefinition_flags) {
   int result = Klass::NoRedefinition;
   log_debug(redefine, class, load)("Comparing different class versions of class %s",new_class->name()->as_C_string());
 
@@ -1466,9 +1470,13 @@ int VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlass* new_
   int n_new_methods = k_new_methods->length();
   Thread* thread = Thread::current();
 
+  // Allocate added method idnums above the old class's range so that cached
+  // references to retained methods cannot resolve to an added method.
+  // Deleted methods' idnums are not reused for the same reason.
+  new_class->adjust_method_idnum(the_class->idnum_allocated_count());
+
   int ni = 0;
   int oi = 0;
-  int max_old_idnum = 0;
   while (true) {
     Method* k_old_method;
     Method* k_new_method;
@@ -1551,9 +1559,6 @@ int VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlass* new_
           // Take current and original idnum from the old_method
           k_new_method->set_method_idnum(old_num);
           k_new_method->set_orig_method_idnum(k_old_method->orig_method_idnum());
-          if (old_num > max_old_idnum) {
-            max_old_idnum = old_num;
-          }
           if (thread->has_pending_exception()) {
             return JVMTI_ERROR_OUT_OF_MEMORY;
           }
@@ -1579,8 +1584,11 @@ int VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlass* new_
       {
         u2 num = new_class->next_method_idnum();
         if (num == ConstMethod::UNSET_IDNUM) {
-          // cannot add any more methods
-          result = result | Klass::ModifyClass;
+          // No more method IDs are available. Never assign UNSET_IDNUM to a method.
+          log_warning(redefine, class, normalize)
+            ("redefined class %s methods error: can't create ID for new method %s [%d]",
+             the_class->external_name(), k_new_method->name_and_sig_as_C_string(), ni);
+          return JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED;
         }
         u2 new_num = k_new_method->method_idnum();
         Method* idnum_owner = new_class->method_with_idnum(num);
@@ -1619,9 +1627,6 @@ int VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlass* new_
     }
   }
 
-   // Ensure the jmethod_ids array has sufficient initial capacity. This array is not resized since JDK 23.
-  new_class->adjust_method_idnum(max_old_idnum+1);
-
   if (new_class->size() != new_class->old_version()->size()) {
     result |= Klass::ModifyClassSize;
   }
@@ -1631,7 +1636,8 @@ int VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlass* new_
   }
 
   // TODO Check method bodies to be able to return NoChange?
-  return result;
+  *redefinition_flags = result;
+  return JVMTI_ERROR_NONE;
 }
 
 
