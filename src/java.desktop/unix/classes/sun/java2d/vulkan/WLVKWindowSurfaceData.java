@@ -32,6 +32,7 @@ import java.awt.image.BufferedImage;
 import java.util.Objects;
 
 import sun.awt.wl.WLComponentPeer;
+import sun.awt.wl.WLGeometry;
 import sun.java2d.SurfaceData;
 import sun.java2d.wl.WLPixelGrabberExt;
 import sun.java2d.wl.WLSurfaceDataExt;
@@ -51,8 +52,9 @@ public class WLVKWindowSurfaceData extends VKSurfaceData
         super(gc.getFormat(), peer.getColorModel().getTransparency(), WINDOW);
         this.target = peer.getTarget();
         this.sizeListener = peer;
-        this.width = peer.getBufferWidth();
-        this.height = peer.getBufferHeight();
+        final WLGeometry geometry = peer.getGeometry();
+        this.width = geometry.pixelWidth();
+        this.height = geometry.pixelHeight();
 
         revalidate(gc);
         initOps(getFormat().getValue(getTransparency()));

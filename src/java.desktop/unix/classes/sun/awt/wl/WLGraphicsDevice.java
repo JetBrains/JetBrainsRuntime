@@ -36,8 +36,6 @@ import java.awt.GraphicsDevice;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.Window;
-import java.util.List;
-import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -141,16 +139,8 @@ public class WLGraphicsDevice extends GraphicsDevice {
         return outputState.logicalBounds();
     }
 
-    Dimension getPhysicalSizeMm() {
-        return outputState.physicalSizeMm();
-    }
-
-    int getDisplayScale() {
+    WLScale getScale() {
         return outputState.scale();
-    }
-
-    double getEffectiveScale() {
-        return outputState.effectiveScale();
     }
 
     int getResolution() {
