@@ -177,8 +177,7 @@ public abstract class WLDecoratedPeer extends WLWindowPeer {
     }
 
     @Override
-    public void setBounds(int newX, int newY, int newWidth, int newHeight, int op) {
-        super.setBounds(newX, newY, newWidth, newHeight, op);
+    protected void afterGeometryUpdated(WLGeometry oldGeometry, WLGeometry newGeometry) {
         notifyClientDecorationsChanged();
     }
 
