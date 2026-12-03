@@ -115,7 +115,6 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     private boolean isActive = false;  // protected by stateLock
     private boolean isFullscreen = false;  // protected by stateLock
-    private boolean sizeIsBeingConfigured = false; // protected by stateLock
     private volatile WLGeometry wlGeometry = null; // writes protected by stateLock
     private boolean repositionPopup = false; // protected by stateLock
     private boolean resizePending = false; // protected by stateLock
@@ -522,7 +521,19 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         return window.getType() == Window.Type.POPUP;
     }
 
-    protected WLGeometry[] updateGeometry(UnaryOperator<WLGeometry> f) {
+    protected enum GeometryUpdateReason {
+        APP_REQUESTED,
+        CONFIGURE_COMPOSITOR_CHOSEN,
+        CONFIGURE_CLIENT_CHOSEN,
+        SCALE_CHANGED,
+    }
+
+    /**
+     * Apply atomic update to the geometry, propagating it to the target component, revalidating GC, posting paint events as needed.
+     */
+    protected boolean updateGeometry(UnaryOperator<WLGeometry> f, GeometryUpdateReason reason) {
+        assert !Thread.holdsLock(getStateLock());
+
         WLGeometry oldGeometry;
         WLGeometry newGeometry;
         synchronized (getStateLock()) {
@@ -532,15 +543,42 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             if (!oldGeometry.equals(newGeometry)) {
                 shadow.resize(newGeometry);
             }
-        }
-        if (!oldGeometry.equals(newGeometry)) {
-            if (log.isLoggable(PlatformLogger.Level.FINE)) {
-                log.fine(String.format("%s is resizing its buffer to %dx%d pixels",
-                        this, newGeometry.pixelWidth(), newGeometry.pixelHeight()));
+            if (reason == GeometryUpdateReason.APP_REQUESTED) {
+                resizePending = true;
+            } else if (reason == GeometryUpdateReason.CONFIGURE_COMPOSITOR_CHOSEN) {
+                resizePending = false;
             }
         }
-        return new WLGeometry[]{oldGeometry, newGeometry};
+
+        // scale changed = always need to update surface data for new GC
+        if (oldGeometry.equals(newGeometry) && reason != GeometryUpdateReason.SCALE_CHANGED) {
+            return false;
+        }
+
+        final boolean javaSizeChanged = !newGeometry.javaSize().equals(oldGeometry.javaSize());
+        final boolean surfaceSizeChanged = !newGeometry.surfaceSize().equals(oldGeometry.surfaceSize());
+
+        if (log.isLoggable(PlatformLogger.Level.FINE)) {
+            log.fine(String.format("%s is resizing its buffer to %dx%d pixels",
+                    this, newGeometry.pixelWidth(), newGeometry.pixelHeight()));
+        }
+
+        if (reason != GeometryUpdateReason.APP_REQUESTED && javaSizeChanged) {
+            AWTAccessor.getComponentAccessor().setSize(getTarget(), newGeometry.javaWidth(), newGeometry.javaHeight());
+        }
+
+        updateSurfaceData();
+
+        if (javaSizeChanged) {
+            WLToolkit.postEvent(new ComponentEvent(getTarget(), ComponentEvent.COMPONENT_RESIZED));
+        }
+        postPaintEvent();
+        afterGeometryUpdated(oldGeometry, newGeometry);
+
+        return surfaceSizeChanged;
     }
+
+    protected void afterGeometryUpdated(WLGeometry oldGeometry, WLGeometry newGeometry) {}
 
     void updateSurfaceData() {
         performLocked(() -> {
@@ -759,18 +797,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         }
     }
 
-    private void markResizePending() {
-        synchronized (getStateLock()) {
-            resizePending = true;
-        }
-    }
-
-    private void resizeCompleted() {
-        synchronized (getStateLock()) {
-            resizePending = false;
-        }
-    }
-
+    @Override
     public void setBounds(int newX, int newY, int newWidth, int newHeight, int op) {
         Dimension newSize = constrainSize(newWidth, newHeight);
         boolean positionChanged = (op == SET_BOUNDS || op == SET_LOCATION);
@@ -801,21 +828,9 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
         boolean sizeActuallyChanged = false;
         if (sizeChanged) {
-            if (!isSizeBeingConfigured()) {
-                final WLGeometry[] temp = updateGeometry(g -> g.withJavaSize(newSize.width, newSize.height));
-                final WLGeometry oldGeometry = temp[0];
-                final WLGeometry newGeometry = temp[1];
-                if (!oldGeometry.surfaceSize().equals(newGeometry.surfaceSize())) {
-                    sizeActuallyChanged = true;
-                }
-                markResizePending();
-            }
-            updateSurfaceData();
-            layout();
-
-            WLToolkit.postEvent(new ComponentEvent(getTarget(), ComponentEvent.COMPONENT_RESIZED));
-
-            postPaintEvent(); // no need to repaint after being moved, only when resized
+            sizeActuallyChanged = updateGeometry(
+                    g -> g.withJavaSize(newSize.width, newSize.height),
+                    GeometryUpdateReason.APP_REQUESTED);
         }
 
         if (!sizeActuallyChanged && markedForReposition) {
@@ -828,18 +843,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         }
     }
 
-    boolean isSizeBeingConfigured() {
-        synchronized (getStateLock()) {
-            return sizeIsBeingConfigured;
-        }
-    }
-
-    private void setSizeIsBeingConfigured(boolean value) {
-        synchronized (getStateLock()) {
-            sizeIsBeingConfigured = value;
-        }
-    }
-
+    @Override
     public void coalescePaintEvent(PaintEvent e) {
         Rectangle r = e.getUpdateRect();
         if (!(e instanceof IgnorePaintEvent)) {
@@ -1205,10 +1209,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     public boolean updateGraphicsData(GraphicsConfiguration gc) {
         final WLScale newScale = ((WLGraphicsConfig)gc).getScale();
 
-        updateGeometry(g -> g.scale().equals(newScale) ? g : g.withScale(newScale));
-
-        updateSurfaceData();
-        postPaintEvent();
+        updateGeometry(g -> g.scale().equals(newScale) ? g : g.withScale(newScale),
+                GeometryUpdateReason.SCALE_CHANGED);
 
         // Not sure what would need to have changed in Wayland's graphics configuration
         // to warrant destroying the peer and creating a new one from scratch.
@@ -1787,11 +1789,10 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         // From xdg-shell.xml: "If the width or height arguments are zero,
         // it means the client should decide its own window dimension".
         boolean clientDecidesDimension = newSurfaceWidth == 0 || newSurfaceHeight == 0;
-        WLGeometry geometry = this.getGeometry();
-        boolean desiredSize = geometry.surfaceWidth() == newSurfaceWidth && geometry.surfaceHeight() == newSurfaceHeight;
-        boolean acceptNewSize = !resizePending() || maximized || desiredSize;
+        boolean acceptNewSize = !resizePending() || maximized ||
+                getGeometry().surfaceSize().equals(new Dimension(newSurfaceWidth, newSurfaceHeight));
         if (!clientDecidesDimension && acceptNewSize) {
-            changeSizeToConfigured(newSurfaceWidth, newSurfaceHeight);
+            updateGeometry(g -> g.withSurfaceSize(newSurfaceWidth, newSurfaceHeight), GeometryUpdateReason.CONFIGURE_COMPOSITOR_CHOSEN);
         }
 
         if (!wlSurface.hasSurfaceData()) {
@@ -1804,26 +1805,13 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             // In case this is the first 'configure' after setVisible(true), we
             // need to post the initial paint event for the window to appear on
             // the screen. In the other case, this paint event is posted
-            // by setBounds() eventually called from target.setSize() above.
+            // by updateGeometry() above.
 
             // Popups have their initial size communicated to Wayland even before they are shown,
             // so it is highly likely that they won't get the initial paint event because of
-            // the size change from target.setSize() above.
-            geometry = this.getGeometry();
+            // the size change from updateGeometry() above.
+            final WLGeometry geometry = this.getGeometry();
             repaintPeer(new Rectangle(0, 0, geometry.javaWidth(), geometry.javaHeight()));
-        }
-    }
-
-    private void changeSizeToConfigured(int newSurfaceWidth, int newSurfaceHeight) {
-        resizeCompleted();
-        final WLGeometry newGeometry = updateGeometry(g -> g.withSurfaceSize(newSurfaceWidth, newSurfaceHeight))[1];
-        int newWidth = newGeometry.javaWidth();
-        int newHeight = newGeometry.javaHeight();
-        try {
-            setSizeIsBeingConfigured(true);
-            performUnlocked(() -> target.setSize(newWidth, newHeight));
-        } finally {
-            setSizeIsBeingConfigured(false);
         }
     }
 
@@ -1883,7 +1871,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         );
     }
 
-    private Dimension constrainSize(int width, int height) {
+    protected Dimension constrainSize(int width, int height) {
         Dimension maxBounds = WLGraphicsConfig.getMaxBufferBounds();
         Dimension minSize = getMinimumSize();
         minSize.width = Math.max(MINIMUM_WIDTH, minSize.width);
@@ -1893,7 +1881,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
                 Math.max(Math.min(height, maxBounds.height), minSize.height));
     }
 
-    private Dimension constrainSize(Dimension bounds) {
+    protected Dimension constrainSize(Dimension bounds) {
         return constrainSize(bounds.width, bounds.height);
     }
 
