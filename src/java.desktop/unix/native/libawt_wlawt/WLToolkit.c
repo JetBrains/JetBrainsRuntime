@@ -798,7 +798,10 @@ registry_global(void *data, struct wl_registry *wl_registry,
             && ((*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)
                 || (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID))) {
             // Version 3 is needed for hold gestures
-            pointer_gestures = wl_registry_bind(wl_registry, name, &zwp_pointer_gestures_v1_interface, MIN(3, version));
+            const uint32_t versionToBind =
+                (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID) ? 3 : 1;
+            pointer_gestures = wl_registry_bind(
+                wl_registry, name, &zwp_pointer_gestures_v1_interface, MIN(versionToBind, version));
         }
     }
     else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
