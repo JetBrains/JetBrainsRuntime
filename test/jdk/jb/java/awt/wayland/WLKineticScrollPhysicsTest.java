@@ -36,85 +36,90 @@ public class WLKineticScrollPhysicsTest {
         // 10 units per 10 ms = 1000 units/s, with friction 4 total distance is 1000 / 4 = 250
         var p = new KineticScrollPhysics();
         addSamples(p, 0, 10, -10);
-        check(p.startFling(100));
+        check("Expected the recent samples to start a fling", p.startFling(100));
         double sumX = 0, sumY = 0, previousDeltaX = Double.MAX_VALUE;
         int ticks = 0;
         while (p.advance(8)) {
-            check(p.getDeltaX() >= 0 && p.getDeltaY() <= 0);
+            check("Expected fling deltas to preserve the sample directions", p.getDeltaX() >= 0 && p.getDeltaY() <= 0);
             sumX += p.getDeltaX();
             sumY += p.getDeltaY();
-            check(++ticks < 10_000);
+            check("Fling did not stop within 10,000 ticks", ++ticks < 10_000);
             previousDeltaX = p.getDeltaX();
         }
         // the fling does not jump at its end
-        check(p.getDeltaX() < previousDeltaX);
+        check("Expected the final fling delta to decrease", p.getDeltaX() < previousDeltaX);
         sumX += p.getDeltaX();
         sumY += p.getDeltaY();
-        check(equalsFlingDistance(sumX, 250) && equalsFlingDistance(sumY, -250));
-        check(!p.isFlinging());
+        check("Expected the fling distance to match the analytic result",
+            equalsFlingDistance(sumX, 250) && equalsFlingDistance(sumY, -250));
+        check("Expected the fling to stop below the velocity threshold", !p.isFlinging());
 
         // pause > 150 ms before stop
         p = new KineticScrollPhysics();
         addSamples(p, 0, 10, 0);
-        check(!p.startFling(100 + 151));
+        check("Expected a fling to be rejected after a 151 ms pause", !p.startFling(100 + 151));
 
         // pause of 100 ms before stop: samples at 50..100 remain, 50 units over 150 ms
         p = new KineticScrollPhysics();
         addSamples(p, 0, 10, 0);
-        check(p.startFling(200));
+        check("Expected a fling to start after a 100 ms pause", p.startFling(200));
         sumX = 0;
         while (p.advance(8)) {
             sumX += p.getDeltaX();
         }
         sumX += p.getDeltaX();
-        check(equalsFlingDistance(sumX, 50 * 1000 / 150.0 / 4));
+        check("Expected the recent 50 ms of samples to determine fling distance",
+            equalsFlingDistance(sumX, 50 * 1000 / 150.0 / 4));
 
         // too slow
         p = new KineticScrollPhysics();
         p.addSample(0, 1, 0);
         p.addSample(100, 1, 0);
-        check(!p.startFling(100));
+        check("Expected a fling below the minimum velocity to be rejected", !p.startFling(100));
 
         // clamp to max velocity (8000)
         p = new KineticScrollPhysics();
         addSamples(p, 0, 1000, 0);
-        check(p.startFling(100));
+        check("Expected high-velocity samples to start a fling", p.startFling(100));
         sumX = 0;
         while (p.advance(8)) {
             sumX += p.getDeltaX();
         }
         sumX += p.getDeltaX();
-        check(equalsFlingDistance(sumX, 8000 / 4.0));
+        check("Expected velocity to be clamped to 8,000 units per second", equalsFlingDistance(sumX, 8000 / 4.0));
 
         // uint32 timestamp overflow
         p = new KineticScrollPhysics();
         addSamples(p, 0xFFFFFFF0L, 10, 0);
-        check(p.startFling(0xFFFFFFF0L + 100));
+        check("Expected a fling across uint32 timestamp overflow", p.startFling(0xFFFFFFF0L + 100));
         p.advance(1);
-        check(equals(p.getDeltaX(), 250 * (1 - Math.exp(-4 * 0.001))));
+        check("Expected the post-overflow fling delta", equals(p.getDeltaX(), 250 * (1 - Math.exp(-4 * 0.001))));
 
         // like in GTK4, a fling in the direction of the previous one that is still going on gets a part of its velocity
         p = new KineticScrollPhysics();
         addSamples(p, 0, 10, 0);
-        check(p.startFling(100));
+        check("Expected the first fling to start", p.startFling(100));
         addSamples(p, 300, 10, 0);
-        check(p.startFling(400));
+        check("Expected the second fling to start", p.startFling(400));
         final double lastVelocity = 1000 * Math.exp(-FRICTION * 0.3);
         final double accumulatedVelocity = 1000 + lastVelocity * (1000 - 0.33 * lastVelocity) / (lastVelocity - 0.33 * lastVelocity);
         p.advance(1);
-        check(equals(p.getDeltaX(), accumulatedVelocity / FRICTION * (1 - Math.exp(-FRICTION * 0.001))));
+        check("Expected a same-direction fling to accumulate residual velocity",
+            equals(p.getDeltaX(), accumulatedVelocity / FRICTION * (1 - Math.exp(-FRICTION * 0.001))));
 
         // a fling in the opposite direction does not
         addSamples(p, 600, -10, 0);
-        check(p.startFling(700));
+        check("Expected the opposite-direction fling to start", p.startFling(700));
         p.advance(1);
-        check(equals(p.getDeltaX(), -250 * (1 - Math.exp(-4 * 0.001))));
+        check("Expected an opposite-direction fling not to accumulate residual velocity",
+            equals(p.getDeltaX(), -250 * (1 - Math.exp(-4 * 0.001))));
 
         p = new KineticScrollPhysics();
         addSamples(p, 0, 10, 0);
-        check(p.startFling(100) && p.advance(0) && p.getDeltaX() == 0);
+        check("Expected zero elapsed time to produce no fling delta",
+            p.startFling(100) && p.advance(0) && p.getDeltaX() == 0);
         p.stop();
-        check(!p.isFlinging() && !p.advance(8));
+        check("Expected stop() to clear the fling state", !p.isFlinging() && !p.advance(8));
     }
 
     private static void addSamples(KineticScrollPhysics p, long startTime, double dx, double dy) {
@@ -123,9 +128,9 @@ public class WLKineticScrollPhysicsTest {
         }
     }
 
-    private static void check(boolean condition) {
+    private static void check(String message, boolean condition) {
         if (!condition) {
-            throw new RuntimeException();
+            throw new RuntimeException(message);
         }
     }
 
