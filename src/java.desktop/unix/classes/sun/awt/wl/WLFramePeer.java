@@ -28,6 +28,8 @@ package sun.awt.wl;
 import java.awt.*;
 import java.awt.event.WindowEvent;
 import java.awt.peer.FramePeer;
+import java.util.function.UnaryOperator;
+
 import sun.awt.AWTAccessor;
 import sun.util.logging.PlatformLogger;
 
@@ -164,6 +166,7 @@ public class WLFramePeer extends WLDecoratedPeer implements FramePeer {
         super.notifyConfigured(newSurfaceX, newSurfaceY, newSurfaceWidth, newSurfaceHeight,
                 active, maximized, fullscreen);
 
+        UnaryOperator<WLGeometry> geometryUpdate = null;
 
         synchronized (getStateLock()) {
             int oldState = state;
@@ -175,11 +178,16 @@ public class WLFramePeer extends WLDecoratedPeer implements FramePeer {
                     widthBeforeMaximized = widthBefore;
                     heightBeforeMaximized = heightBefore;
                 } else if (clientDecidesDimension && widthBeforeMaximized > 0 && heightBeforeMaximized > 0) {
-                    performUnlocked(() -> target.setSize(widthBeforeMaximized, heightBeforeMaximized));
+                    final Dimension size = constrainSize(widthBeforeMaximized, heightBeforeMaximized);
+                    geometryUpdate = g -> g.withJavaSize(size.width, size.height);
                 }
                 WLToolkit.postEvent(new WindowEvent(getFrame(), WindowEvent.WINDOW_STATE_CHANGED, oldState, state));
                 notifyOfDecorationChange = true;
             }
+        }
+
+        if (geometryUpdate != null) {
+            updateGeometry(geometryUpdate, GeometryUpdateReason.CONFIGURE_CLIENT_CHOSEN);
         }
 
         if (notifyOfDecorationChange) {
