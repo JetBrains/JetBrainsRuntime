@@ -112,6 +112,8 @@ public class WLMainSurface extends WLSurface {
     @Override
     public void dispose() {
         if (isValid) {
+            // A surface is disposed when the window is hidden while the peer remains alive,
+            // so stop here rather than in WLWindowPeer.dispose().
             peer.stopKineticScrolling(true);
             WLToolkit.unregisterWLSurface(getWlSurfacePtr());
             super.dispose();
