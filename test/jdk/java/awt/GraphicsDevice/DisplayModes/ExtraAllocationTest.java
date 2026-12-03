@@ -97,7 +97,11 @@ public class ExtraAllocationTest {
 
         for (RecordedEvent event : RecordingFile.readAllEvents(path)) {
             if ("jdk.ObjectAllocationOutsideTLAB".equalsIgnoreCase(event.getEventType().getName())) {
-                for (RecordedFrame recordedFrame :event.getStackTrace().getFrames()) {
+                RecordedStackTrace stackTrace = event.getStackTrace();
+                if (stackTrace == null) {
+                    continue; // e.g. allocations made by JIT compiler threads
+                }
+                for (RecordedFrame recordedFrame : stackTrace.getFrames()) {
                     if (recordedFrame.isJavaFrame() &&
                             "java.awt.image.DataBufferInt".equals(
                                     recordedFrame.getMethod().getType().getName()) &&
