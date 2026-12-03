@@ -100,12 +100,18 @@ abstract class WLKineticScrollerBase {
         final double yAxisVectorValue = pointerEvent.yAxisHasVectorValue() ? pointerEvent.getYAxisVectorValue() : 0;
 
         if (xAxisVectorValue != 0 || yAxisVectorValue != 0) {
+            long sampleTimestamp = pointerEvent.xAxisHasVectorValue()
+                ? pointerEvent.getXAxisVectorTimestamp()
+                : pointerEvent.getYAxisVectorTimestamp();
+            if (pointerEvent.xAxisHasVectorValue() && pointerEvent.yAxisHasVectorValue()) {
+                sampleTimestamp = maxUint32Timestamp(
+                    pointerEvent.getXAxisVectorTimestamp(), pointerEvent.getYAxisVectorTimestamp());
+            }
             this.physics.addSample(
-                pointerEvent.xAxisHasVectorValue() ? pointerEvent.getXAxisVectorTimestamp() : pointerEvent.getYAxisVectorTimestamp(),
+                sampleTimestamp,
                 xAxisVectorValue,
                 yAxisVectorValue
             );
-            return false;
         }
         if (!pointerEvent.xAxisHasStopEvent() && !pointerEvent.yAxisHasStopEvent()) {
             return false;
@@ -115,8 +121,13 @@ abstract class WLKineticScrollerBase {
             return false;
         }
 
-        final long flingTimestamp =
-            pointerEvent.xAxisHasStopEvent() ? pointerEvent.getXAxisStopEventTimestamp() : pointerEvent.getYAxisStopEventTimestamp();
+        long flingTimestamp = pointerEvent.xAxisHasStopEvent()
+            ? pointerEvent.getXAxisStopEventTimestamp()
+            : pointerEvent.getYAxisStopEventTimestamp();
+        if (pointerEvent.xAxisHasStopEvent() && pointerEvent.yAxisHasStopEvent()) {
+            flingTimestamp = maxUint32Timestamp(
+                pointerEvent.getXAxisStopEventTimestamp(), pointerEvent.getYAxisStopEventTimestamp());
+        }
 
         // Kinetic scrolling should only trigger if no mouse buttons and no key modifiers except Shift are pressed
         final boolean toStartNewScrollingSession =
@@ -130,6 +141,10 @@ abstract class WLKineticScrollerBase {
             this.startNewScrollingSession(modifiers, x, y, xAbsolute, yAbsolute);
         }
         return toStartNewScrollingSession;
+    }
+
+    private static long maxUint32Timestamp(final long a, final long b) {
+        return ((a - b) & 0xFFFFFFFFL) < 0x80000000L ? a : b;
     }
 
     /**
