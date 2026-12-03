@@ -1,0 +1,1 @@
+# Tests excluded on the Skia arm only (-Dsun.java2d.skia=true for every test: the *_Skia commit test configurations)
