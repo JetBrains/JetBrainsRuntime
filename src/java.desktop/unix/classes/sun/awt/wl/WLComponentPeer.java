@@ -117,7 +117,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     private boolean isFullscreen = false;  // protected by stateLock
     private volatile WLGeometry wlGeometry = null; // writes protected by stateLock
     private boolean repositionPopup = false; // protected by stateLock
-    private Dimension requestedSurfaceSize = null; // protected by stateLock
+    private boolean resizePending = false; // protected by stateLock
     private Point compositorProvidedPopupOffset = null; // in Wayland surface units, protected by stateLock
 
     protected LWMouseEventDispatcher mouseEventDispatcher;
@@ -544,9 +544,9 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
                 shadow.resize(newGeometry);
             }
             if (reason == GeometryUpdateReason.APP_REQUESTED) {
-                requestedSurfaceSize = newGeometry.surfaceSize();
+                resizePending = true;
             } else if (reason == GeometryUpdateReason.CONFIGURE_COMPOSITOR_CHOSEN) {
-                requestedSurfaceSize = null;
+                resizePending = false;
             }
         }
 
@@ -788,6 +788,12 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
             // we're moving the popup, forget about compositor-provided popup offset, it's outdated
             compositorProvidedPopupOffset = null;
+        }
+    }
+
+    private boolean resizePending() {
+        synchronized (getStateLock()) {
+            return resizePending;
         }
     }
 
@@ -1783,11 +1789,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         // From xdg-shell.xml: "If the width or height arguments are zero,
         // it means the client should decide its own window dimension".
         boolean clientDecidesDimension = newSurfaceWidth == 0 || newSurfaceHeight == 0;
-        Dimension requested;
-        synchronized (getStateLock()) {
-            requested = this.requestedSurfaceSize;
-        }
-        boolean acceptNewSize = requested == null || requested.equals(new Dimension(newSurfaceWidth, newSurfaceHeight)) || maximized;
+        boolean acceptNewSize = !resizePending() || maximized ||
+                getGeometry().surfaceSize().equals(new Dimension(newSurfaceWidth, newSurfaceHeight));
         if (!clientDecidesDimension && acceptNewSize) {
             updateGeometry(g -> g.withSurfaceSize(newSurfaceWidth, newSurfaceHeight), GeometryUpdateReason.CONFIGURE_COMPOSITOR_CHOSEN);
         }
