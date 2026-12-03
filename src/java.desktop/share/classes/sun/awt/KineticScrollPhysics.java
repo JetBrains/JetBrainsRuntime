@@ -27,17 +27,36 @@ package sun.awt;
 
 import java.util.ArrayDeque;
 
-// Same exponential decay model like in GTK4: v(t) = v0 * exp(-f * t),
-// so position is v0 / f * (1 - exp(-f * t)) and total distance is v0 / f.
+/**
+ * Estimates scroll velocity from displacement samples and advances a two-dimensional kinetic scroll.
+ * All displacements passed to this class and returned from it must use the same units. The estimated
+ * velocity uses those units per second.
+ *
+ * <p>The motion follows exponential decay, {@code v(t) = v0 * exp(-f * t)}, with a friction
+ * coefficient of 4 per second. Samples from the most recent 150 milliseconds determine the initial
+ * velocity. A fling starts only when its estimated speed is at least 50 units per second, is limited
+ * to 8,000 units per second, and ends when its speed falls below 10 units per second. Starting a new
+ * fling in the same direction may add some remaining velocity from the previous fling.
+ *
+ * <p>Timestamps are expressed in milliseconds modulo 2^32; wraparound is handled when calculating
+ * elapsed time. The interval between timestamps used together must be less than 2^31 milliseconds
+ * for their ordering to be unambiguous.
+ *
+ * <p>A typical call sequence is {@link #addSample(long, double, double)} for each displacement,
+ * {@link #startFling(long)} when input ends, and then repeated calls to {@link #advance(double)}.
+ * The distances produced by the most recent advance are available from
+ * {@link #getLastStepDistanceX()} and {@link #getLastStepDistanceY()}. The final advance can return
+ * {@code false} while still producing a final displacement.
+ *
+ * <p>This class is not thread-safe. Use it from one thread or provide external synchronization.
+ */
 public final class KineticScrollPhysics {
     private static final long UINT32_MASK = 0xFFFFFFFFL;
     private static final long VELOCITY_WINDOW_MS = 150;
-    // velocities are in wl_pointer::axis units (surface-local coordinates) per second
     private static final double FRICTION = 4.0;
     private static final double MIN_START_VELOCITY = 50;
     private static final double MAX_VELOCITY = 8000;
     private static final double STOP_VELOCITY = 10;
-    // like in GTK4
     private static final double VELOCITY_ACCUMULATION_FLOOR = 0.33;
     private static final double VELOCITY_ACCUMULATION_CEIL = 1.0;
     private static final double VELOCITY_ACCUMULATION_MAX = 6.0;
@@ -55,17 +74,40 @@ public final class KineticScrollPhysics {
     private double deltaX;
     private double deltaY;
 
+    /** Creates a new kinetic scroll physics model. */
+    public KineticScrollPhysics() {}
+
+    /**
+     * Adds a displacement sample at the specified timestamp.
+     *
+     * @param timeMs sample time in milliseconds modulo 2^32
+     * @param dx horizontal displacement since the preceding sample
+     * @param dy vertical displacement since the preceding sample
+     */
     public void addSample(long timeMs, double dx, double dy) {
         dropSamplesOlderThanWindow(timeMs);
         samples.addLast(new Sample(timeMs & UINT32_MASK, dx, dy));
     }
 
+    /**
+     * Removes all displacement samples without changing the state of a fling already in progress.
+     */
     public void clearSamples() {
         samples.clear();
     }
 
+    /**
+     * Starts a fling using the recent displacement samples.
+     *
+     * <p>The velocity is estimated through {@code stopTimeMs}, so a pause between the last sample
+     * and this call reduces the resulting speed. This method may add remaining velocity from an
+     * active fling when the new fling is in the same direction.
+     *
+     * @param stopTimeMs time when the input ended, in milliseconds modulo 2^32
+     * @return {@code true} if the samples produce a fling at or above the minimum start speed
+     */
     public boolean startFling(long stopTimeMs) {
-        // the velocity the previous fling would have by now, zero if it has finished
+        // The velocity the previous fling would have by now, zero if it has finished.
         final double lastDecay = Math.exp(-FRICTION * ((stopTimeMs - startTimeMs) & UINT32_MASK) / 1000);
         final double lastVelocityX = velocityX * lastDecay;
         final double lastVelocityY = velocityY * lastDecay;
@@ -74,7 +116,7 @@ public final class KineticScrollPhysics {
         if (samples.size() < 2) {
             return false;
         }
-        // like GTK4, measure up to the stop, so that a pause before lifting the fingers slows the fling down
+        // Measure up to the stop so that a pause before input ends slows the fling down.
         final long intervalMs = (stopTimeMs - samples.getFirst().timeMs) & UINT32_MASK;
         if (intervalMs == 0) {
             return false;
@@ -100,7 +142,6 @@ public final class KineticScrollPhysics {
         return true;
     }
 
-    // like GTK4, add a part of the velocity of the previous fling if the new one goes in the same direction
     private static double accumulateVelocity(double velocity, double lastVelocity) {
         if (lastVelocity == 0 || (velocity >= 0) != (lastVelocity >= 0) ||
                 Math.abs(velocity) < Math.abs(lastVelocity) * VELOCITY_ACCUMULATION_FLOOR) {
@@ -112,6 +153,13 @@ public final class KineticScrollPhysics {
         return velocity + lastVelocity * Math.min(multiplier, VELOCITY_ACCUMULATION_MAX);
     }
 
+    /**
+     * Advances a fling by the specified elapsed time.
+     *
+     * @param elapsedMs elapsed time in milliseconds since the previous call; negative values are
+     *                  treated as zero
+     * @return {@code true} if the fling remains active after the advance
+     */
     public boolean advance(double elapsedMs) {
         deltaX = 0;
         deltaY = 0;
@@ -133,18 +181,36 @@ public final class KineticScrollPhysics {
         return !finished;
     }
 
-    public double getDeltaX() {
+    /**
+     * Returns the horizontal distance produced by the most recent call to {@link #advance(double)}.
+     *
+     * @return horizontal displacement in the same units as the samples
+     */
+    public double getLastStepDistanceX() {
         return deltaX;
     }
 
-    public double getDeltaY() {
+    /**
+     * Returns the vertical distance produced by the most recent call to {@link #advance(double)}.
+     *
+     * @return vertical displacement in the same units as the samples
+     */
+    public double getLastStepDistanceY() {
         return deltaY;
     }
 
+    /**
+     * Returns whether a fling has non-zero velocity.
+     *
+     * @return {@code true} if a fling is in progress
+     */
     public boolean isFlinging() {
         return velocityX != 0 || velocityY != 0;
     }
 
+    /**
+     * Stops the current fling and clears its velocity, while retaining displacement samples.
+     */
     public void stop() {
         velocityX = 0;
         velocityY = 0;

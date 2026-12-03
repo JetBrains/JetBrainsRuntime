@@ -227,8 +227,8 @@ abstract class WLKineticScrollerBase {
                 final double msElapsed = (currentTriggerTimestampNanos - this.previousTriggerTimestampNanos) / 1_000_000.0;
 
                 WLKineticScrollerBase.this.physics.advance(msElapsed);
-                final double passedDistanceX = WLKineticScrollerBase.this.physics.getDeltaX();
-                final double passedDistanceY = WLKineticScrollerBase.this.physics.getDeltaY();
+                final double passedDistanceX = WLKineticScrollerBase.this.physics.getLastStepDistanceX();
+                final double passedDistanceY = WLKineticScrollerBase.this.physics.getLastStepDistanceY();
 
                 if (passedDistanceX != 0 || passedDistanceY != 0) {
                     WLKineticScrollerBase.this.notifyKineticScrollingEvent(

@@ -26,24 +26,29 @@
 package sun.awt;
 
 /**
- * Accumulates fractional parts of wheel rotation steps until their absolute sum represents one or more full step(s).
- * This allows implementing smoother scrolling, e.g., the sequence of wl_pointer::axis events with values
- *   [0.2, 0.1, 0.4, 0.4] can be accumulated into 1.1=0.2+0.1+0.4+0.4, making it possible to
- *   generate a MouseWheelEvent with wheelRotation=1
- *   (instead of 4 tries to generate a MouseWheelEvent with wheelRotation=0 due to double->int conversion)
+ * Accumulates partial wheel rotations until they add up to one or more whole rotations.
+ * For example, four fractional inputs of {@code 0.2}, {@code 0.1}, {@code 0.4}, and
+ * {@code 0.4} produce one whole rotation and leave a remainder of {@code 0.1}.
+ *
+ * <p>Fractional rotations and 1/120-step rotations are accumulated separately. Call
+ * {@link #reset()} when a scroll sequence ends or before reusing this object for a different
+ * input stream, so unrelated partial rotations are not combined.
+ *
+ * <p>Each public method is synchronized, so individual calls are thread-safe. If a sequence of
+ * calls must be atomic as a whole, the caller must provide additional synchronization.
  */
-public class MouseWheelRoundRotationsAccumulator {
+public final class MouseWheelRoundRotationsAccumulator {
+    /** Creates an accumulator with no pending wheel rotations. */
+    public MouseWheelRoundRotationsAccumulator() {}
+
     /**
-     * This method is intended to accumulate fractional numbers of wheel rotations.
+     * Adds a fractional number of wheel rotations and returns any whole rotations accumulated.
      *
-     * @param fractionalRotations - fractional number of wheel rotations (usually got from a {@code wl_pointer::axis} event)
-     * @return The number of wheel round rotations accumulated
+     * @param fractionalRotations fractional number of wheel rotations
+     * @return whole rotations produced by this call, truncating toward zero
      * @see #accumulateSteps120Rotations
      */
-    public int accumulateFractionalRotations(double fractionalRotations) {
-        // The code assumes that the target component ({@link WLComponentPeer#target}) never changes.
-        // If it did, all the accumulating fields would have to be reset each time the target changed.
-
+    public synchronized int accumulateFractionalRotations(double fractionalRotations) {
         accumulatedFractionalRotations += fractionalRotations;
         final int result = (int)accumulatedFractionalRotations;
         accumulatedFractionalRotations -= result;
@@ -51,33 +56,27 @@ public class MouseWheelRoundRotationsAccumulator {
     }
 
     /**
-     * This method is intended to accumulate 1/120 fractions of a rotation step.
+     * Adds wheel rotation units where 120 units represent one whole rotation.
      *
-     * @param steps120Rotations - a number of 1/120 parts of a wheel step (so that, e.g.,
-     *                            30 means one quarter of a step,
-     *                            240 means two steps,
-     *                            -240 means two steps in the negative direction,
-     *                            540 means 4.5 steps).
-     *                            Usually got from a {@code wl_pointer::axis_discrete}/{@code axis_value120} event.
-     * @return The number of wheel round rotations accumulated
+     * @param steps120Rotations number of 1/120 parts of a rotation; for example, 30 is one
+     *                          quarter of a rotation, 240 is two rotations, and -240 is two
+     *                          rotations in the negative direction
+     * @return whole rotations produced by this call, retaining any remainder
      * @see #accumulateFractionalRotations
      */
-    public int accumulateSteps120Rotations(int steps120Rotations) {
-        // The code assumes that the target component ({@link WLComponentPeer#target}) never changes.
-        // If it did, all the accumulating fields would have to be reset each time the target changed.
-
+    public synchronized int accumulateSteps120Rotations(int steps120Rotations) {
         accumulatedSteps120Rotations += steps120Rotations;
         final int result = accumulatedSteps120Rotations / 120;
         accumulatedSteps120Rotations %= 120;
         return result;
     }
 
-    public void reset() {
+    /** Clears the remainders retained by both accumulation methods. */
+    public synchronized void reset() {
         accumulatedFractionalRotations = 0;
         accumulatedSteps120Rotations = 0;
     }
 
-
-    protected double accumulatedFractionalRotations = 0;
-    protected int accumulatedSteps120Rotations = 0;
+    private double accumulatedFractionalRotations;
+    private int accumulatedSteps120Rotations;
 }
