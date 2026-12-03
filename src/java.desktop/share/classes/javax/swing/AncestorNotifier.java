@@ -36,6 +36,7 @@ import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeEvent;
 
 import java.io.Serializable;
+import java.util.EventObject;
 
 
 /**
@@ -133,6 +134,8 @@ class AncestorNotifier implements ComponentListener, PropertyChangeListener, Ser
 
     void removeAllListeners() {
         removeListeners(root);
+        root = null;
+        firstInvisibleAncestor = null;
     }
 
     void addListeners(Component ancestor, boolean addToFirst) {
@@ -175,9 +178,15 @@ class AncestorNotifier implements ComponentListener, PropertyChangeListener, Ser
         }
     }
 
-    public void componentResized(ComponentEvent e) {}
+    public void componentResized(ComponentEvent e) {
+        checkObsolete(e);
+    }
 
     public void componentMoved(ComponentEvent e) {
+        if (checkObsolete(e)) {
+            return;
+        }
+
         Component source = e.getComponent();
 
         fireAncestorMoved(root, AncestorEvent.ANCESTOR_MOVED,
@@ -185,6 +194,10 @@ class AncestorNotifier implements ComponentListener, PropertyChangeListener, Ser
     }
 
     public void componentShown(ComponentEvent e) {
+        if (checkObsolete(e)) {
+            return;
+        }
+
         Component ancestor = e.getComponent();
 
         if (ancestor == firstInvisibleAncestor) {
@@ -197,6 +210,10 @@ class AncestorNotifier implements ComponentListener, PropertyChangeListener, Ser
     }
 
     public void componentHidden(ComponentEvent e) {
+        if (checkObsolete(e)) {
+            return;
+        }
+
         Component ancestor = e.getComponent();
         boolean needsNotify = firstInvisibleAncestor == null;
 
@@ -211,6 +228,10 @@ class AncestorNotifier implements ComponentListener, PropertyChangeListener, Ser
     }
 
     public void propertyChange(PropertyChangeEvent evt) {
+        if (checkObsolete(evt)) {
+            return;
+        }
+
         String s = evt.getPropertyName();
 
         if (s!=null && (s.equals("parent") || s.equals("ancestor"))) {
@@ -236,5 +257,19 @@ class AncestorNotifier implements ComponentListener, PropertyChangeListener, Ser
                 }
             }
         }
+    }
+
+    private boolean checkObsolete(EventObject e) {
+        if (root == null) {
+            Object source = e.getSource();
+            if (source instanceof Component c) {
+                c.removeComponentListener(this);
+                if (c instanceof JComponent jc) {
+                    jc.removePropertyChangeListener(this);
+                }
+            }
+            return true;
+        }
+        return false;
     }
 }
