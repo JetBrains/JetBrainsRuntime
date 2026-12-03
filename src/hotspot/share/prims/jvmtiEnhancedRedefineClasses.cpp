@@ -1588,6 +1588,9 @@ jvmtiError VM_EnhancedRedefineClasses::calculate_redefinition_flags(InstanceKlas
         u2 num = new_class->next_method_idnum();
         if (num == ConstMethod::UNSET_IDNUM) {
           // No more method IDs are available. Never assign UNSET_IDNUM to a method.
+          log_warning(redefine, class, normalize)
+            ("redefined class %s methods error: can't create ID for new method %s [%d]",
+             the_class->external_name(), k_new_method->name_and_sig_as_C_string(), ni);
           return JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED;
         }
         u2 new_num = k_new_method->method_idnum();
