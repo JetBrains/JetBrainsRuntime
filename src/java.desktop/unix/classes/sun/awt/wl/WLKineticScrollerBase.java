@@ -167,6 +167,7 @@ abstract class WLKineticScrollerBase {
     }
 
     private void finishStoppedScrollingSession() {
+        assert EventQueue.isDispatchThread() : "This method must be invoked on EDT";
         if (this.physics.isFlinging()) {
             this.physics.stop();
             this.notifyKineticScrollingSessionFinished();

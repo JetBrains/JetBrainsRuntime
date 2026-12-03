@@ -53,6 +53,7 @@ abstract class WLPointerEventDefaultDispatcherBase {
             double yAxisVector,
             int yAxisSteps120Value
         ) {
+            assert EventQueue.isDispatchThread() : "This method must be invoked on EDT";
             WLPointerEventDefaultDispatcherBase.this.notifyRawPointerAxisEvent(
                 awtWhen,
                 awtX, awtY,
@@ -68,6 +69,7 @@ abstract class WLPointerEventDefaultDispatcherBase {
 
         @Override
         protected void notifyKineticScrollingSessionFinished() {
+            assert EventQueue.isDispatchThread() : "This method must be invoked on EDT";
             // The same as an axis_stop event does unless it launches a kinetic scrolling session
             WLPointerEventDefaultDispatcherBase.this.xAxisWheelRoundRotationsAccumulator.reset();
             WLPointerEventDefaultDispatcherBase.this.yAxisWheelRoundRotationsAccumulator.reset();
