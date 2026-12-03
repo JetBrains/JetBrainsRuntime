@@ -478,16 +478,20 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
         }
     }
 
-    // A single finger is most likely going to move the pointer, which must not stop kinetic scrolling
-    private static final int MIN_HOLD_FINGERS_TO_STOP_KINETIC_SCROLLING = 2;
-
     private static void dispatchHoldBeginEvent(int fingers) {
         // Invoked from the native code
         assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
 
-        if (fingers >= MIN_HOLD_FINGERS_TO_STOP_KINETIC_SCROLLING) {
-            // Not a final stop: the hold may be the beginning of the next scroll gesture
-            stopKineticScrolling(false);
+        // Not a final stop: the hold may be the beginning of the next scroll gesture
+        stopKineticScrolling(false);
+    }
+
+    private static void dispatchHoldEndEvent(boolean cancelled) {
+        // Invoked from the native code
+        assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
+
+        if (!cancelled) {
+            stopKineticScrolling(true);
         }
     }
 

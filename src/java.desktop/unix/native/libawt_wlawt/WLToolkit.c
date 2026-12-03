@@ -143,6 +143,7 @@ static jmethodID dispatchPinchBeginEventMID;
 static jmethodID dispatchPinchUpdateEventMID;
 static jmethodID dispatchPinchEndEventMID;
 static jmethodID dispatchHoldBeginEventMID;
+static jmethodID dispatchHoldEndEventMID;
 static jfieldID enablePinchAsCtrlWheelFID;
 static jfieldID enableKineticScrollingFID;
 static jmethodID handleToplevelIconSizeMID;
@@ -601,6 +602,9 @@ static void
 hold_gesture_end(void *data, struct zwp_pointer_gesture_hold_v1 *hold,
                  uint32_t serial, uint32_t time, int32_t cancelled)
 {
+    JNIEnv* env = getEnv();
+    (*env)->CallStaticVoidMethod(env, tkClass, dispatchHoldEndEventMID, (jboolean)(cancelled != 0));
+    wlListenerCheckException(env);
 }
 
 static const struct zwp_pointer_gesture_hold_v1_listener hold_gesture_listener = {
@@ -984,6 +988,7 @@ initJavaRefs(JNIEnv *env, jclass clazz)
     CHECK_NULL_RETURN(dispatchPinchUpdateEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchUpdateEvent", "(D)V"), JNI_FALSE);
     CHECK_NULL_RETURN(dispatchPinchEndEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchEndEvent", "()V"), JNI_FALSE);
     CHECK_NULL_RETURN(dispatchHoldBeginEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchHoldBeginEvent", "(I)V"), JNI_FALSE);
+    CHECK_NULL_RETURN(dispatchHoldEndEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchHoldEndEvent", "(Z)V"), JNI_FALSE);
     CHECK_NULL_RETURN(enablePinchAsCtrlWheelFID = (*env)->GetStaticFieldID(env, tkClass, "ENABLE_PINCH_AS_CTRL_WHEEL", "Z"), JNI_FALSE);
     CHECK_NULL_RETURN(enableKineticScrollingFID = (*env)->GetStaticFieldID(env, tkClass, "ENABLE_KINETIC_SCROLLING", "Z"), JNI_FALSE);
 

@@ -77,16 +77,35 @@ abstract class WLKineticScrollerBase {
         final int xAbsolute,
         final int yAbsolute
     ) {
+        if (pointerEvent.hasAxisSourceEvent()) {
+            this.lastAxisSource = WLPointerEvent.AxisSourceType.recognizedOrNull(pointerEvent.getAxisSource());
+        }
+
         final boolean hasScrollDelta =
             pointerEvent.xAxisHasVectorValue() || pointerEvent.xAxisHasSteps120Value() ||
             pointerEvent.yAxisHasVectorValue() || pointerEvent.yAxisHasSteps120Value();
 
-        if (hasScrollDelta || pointerEvent.hasButtonEvent()) {
-            this.stopCurrentScrollingSession(pointerEvent.hasButtonEvent());
+        final boolean pointerMoved = pointerEvent.hasMotionEvent() && this.lastSurfaceCoordinatesValid &&
+            (pointerEvent.getSurfaceX() != this.lastSurfaceX || pointerEvent.getSurfaceY() != this.lastSurfaceY);
+        if (pointerEvent.hasCoordinates()) {
+            this.lastSurfaceX = pointerEvent.getSurfaceX();
+            this.lastSurfaceY = pointerEvent.getSurfaceY();
+            this.lastSurfaceCoordinatesValid = true;
+        }
+        if (pointerEvent.hasLeaveEvent() && !pointerEvent.hasEnterEvent()) {
+            this.lastSurfaceCoordinatesValid = false;
         }
 
-        if (pointerEvent.hasAxisSourceEvent()) {
-            this.lastAxisSource = WLPointerEvent.AxisSourceType.recognizedOrNull(pointerEvent.getAxisSource());
+        final boolean finalStop = pointerEvent.hasButtonEvent() || pointerEvent.hasEnterEvent() ||
+            pointerEvent.hasLeaveEvent() || pointerMoved ||
+            hasScrollDelta && this.lastAxisSource != WLPointerEvent.AxisSourceType.FINGER;
+        if (finalStop) {
+            this.stopCurrentScrollingSession(true);
+            this.physics.clearSamples();
+            return false;
+        }
+        if (hasScrollDelta) {
+            this.stopCurrentScrollingSession(false);
         }
         if (!pointerEvent.hasAnyAxisLikeEvents()) {
             return false;
@@ -185,6 +204,9 @@ abstract class WLKineticScrollerBase {
     private final KineticScrollPhysics physics = new KineticScrollPhysics();
     // axis_source is not always sent in every frame, so keep last one
     private WLPointerEvent.AxisSourceType lastAxisSource = null;
+    private int lastSurfaceX;
+    private int lastSurfaceY;
+    private boolean lastSurfaceCoordinatesValid;
     private final AtomicReference<Timer> currentScrollingSession = new AtomicReference<>(null);
 
     private void startNewScrollingSession(
