@@ -75,9 +75,28 @@ sk_sp<SkShader> atPixelOrigin(const sk_sp<SkShader> &shader) {
     return shader ? shader->makeWithLocalMatrix(SkMatrix::Translate(HALF_PIXEL, HALF_PIXEL)) : nullptr;
 }
 
+// The straight color of an IntArgbPre pixel in float, not rounded to 8 bits: Skia premultiplies a paint color
+// again, which gives back the pixel exactly, where an 8-bit straight color lands up to half a level off it (and
+// GPUs may round that either way). A channel above its alpha reads as 1, as unpremultiply() clamps it.
+SkColor4f unpremulExact(const jint pixel) {
+    const auto premultiplied = static_cast<uint32_t>(pixel);
+    const U8CPU alpha = premultiplied >> 24;
+    if (alpha == 0) {
+        return SkColors::kTransparent;
+    }
+    if (alpha == UINT8_MAX) {
+        return SkColor4f::FromColor(premultiplied);
+    }
+    auto channel = [&](const int shift) {
+        return static_cast<float>(std::min<U8CPU>((premultiplied >> shift) & UINT8_MAX, alpha))
+               / static_cast<float>(alpha);
+    };
+    return {.fR = channel(16), .fG = channel(8), .fB = channel(0), .fA = static_cast<float>(alpha) / UINT8_MAX};
+}
+
 // Gradient stop pixels arrive as IntArgbPre (BufferedPaints); Skia wants straight colors.
 SkColor4f argbPreToColor4f(const jint argbPre) {
-    return SkColor4f::FromColor(unpremul(argbPre));
+    return unpremulExact(argbPre);
 }
 
 std::vector<SkColor4f> stopColors(const jint numStops, const jint *pixels) {
@@ -333,7 +352,7 @@ void applyComposite(SkPaint &paint, const bool colorPaint = true) {
 } // namespace
 
 void SKPaints::setColor(const jint pixel) {
-    SKContext::current().setColorPaint(unpremul(pixel));
+    SKContext::current().setColorPaint(unpremul(pixel), unpremulExact(pixel));
 }
 
 void SKPaints::resetPaint() {
@@ -530,7 +549,7 @@ SkPaint SKPaints::makePaint(const bool antialiased) {
     } else {
         // SunGraphics2D.validateColor() already applied the composite's extra
         // alpha to the color pixel; do not apply it twice.
-        paint.setColor(context.color());
+        paint.setColor4f(context.exactColor());
     }
     return paint;
 }
