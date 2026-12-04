@@ -138,8 +138,9 @@ void SKContext::markTouched() {
     }
 }
 
-void SKContext::setColorPaint(const SkColor color) {
+void SKContext::setColorPaint(const SkColor color, const SkColor4f &exactColor) {
     m_color = color;
+    m_exactColor = exactColor;
     m_shader.reset();
     m_shaderGraphicsConfig = nullptr;
     m_texturePaintSource = nullptr;

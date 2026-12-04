@@ -121,10 +121,13 @@ public:
     [[nodiscard]] bool hasMatrix() const { return m_hasMatrix; }
 
     // --- paint (SKPaints sets it): the color, or a shader
+    // The color in 8 bits, as the XOR blender and the copy onto opaque destinations take it, and exactly (the
+    // paint color: premultiplied again, it gives back Java2D's pixel).
     [[nodiscard]] SkColor color() const { return m_color; }
+    [[nodiscard]] const SkColor4f &exactColor() const { return m_exactColor; }
     [[nodiscard]] const sk_sp<SkShader> &shader() const { return m_shader; }
     // A color paint: no shader.
-    void setColorPaint(SkColor color);
+    void setColorPaint(SkColor color, const SkColor4f &exactColor);
     // A shader paint, the color kept for a later color paint; null: the color paint. A shader of images (a
     // texture paint's) names the context whose recorder made them (`imagesGraphicsConfig`, an SKOwnedImage's),
     // and a texture paint its source (`texturePaintSource`, the Skia surface the shader is an image of): the
@@ -189,6 +192,7 @@ private:
 
     // paint
     SkColor m_color = SK_ColorBLACK;
+    SkColor4f m_exactColor = SkColors::kBlack;
     sk_sp<SkShader> m_shader;
     bool m_paintUnavailable = false;   // setUnavailablePaint
     SKGraphicsConfig *m_shaderGraphicsConfig = nullptr;   // the context the shader's images are of (setShaderPaint)
