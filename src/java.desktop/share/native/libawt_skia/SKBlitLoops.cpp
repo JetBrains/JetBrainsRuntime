@@ -103,6 +103,25 @@ void drawImageQuad(const sk_sp<SkImage> &image, const SkRect &sourceRect, const 
                                    SkBlendMode::kModulate, paint);
 }
 
+// A scaled blit whose source rect reaches outside the source draws only the part inside: the source rect is
+// clipped to the source's bounds and the destination's edges move by the same proportion, as in every Java2D
+// pipeline (the software loops' ScaledBlit, OpenGL, Direct3D, Metal, Vulkan). Sampling with edge extension
+// would stretch the source's edge texels over the whole destination instead. False if nothing is inside.
+bool clipToSourceBounds(SkRect *sourceRect, SkRect *destRect, const SkRect &sourceBounds) {
+    SkRect clipped = *sourceRect;
+    if (!clipped.intersect(sourceBounds)) {
+        return false;
+    }
+    const double scaleX = destRect->width() / static_cast<double>(sourceRect->width()),
+                 scaleY = destRect->height() / static_cast<double>(sourceRect->height());
+    *destRect = SkRect::MakeLTRB(static_cast<SkScalar>(destRect->fLeft + (clipped.fLeft - sourceRect->fLeft) * scaleX),
+                                 static_cast<SkScalar>(destRect->fTop + (clipped.fTop - sourceRect->fTop) * scaleY),
+                                 static_cast<SkScalar>(destRect->fRight + (clipped.fRight - sourceRect->fRight) * scaleX),
+                                 static_cast<SkScalar>(destRect->fBottom + (clipped.fBottom - sourceRect->fBottom) * scaleY));
+    *sourceRect = clipped;
+    return true;
+}
+
 // A software source is uploaded per blit. Upload only what can be visible (the
 // destination rect clipped to the clip, when the canvas matrix is identity) and
 // in pieces no larger than the texture limit: a 20000 px wide BufferedImage is
@@ -112,6 +131,26 @@ void blitSoftwareSource(JNIEnv *env, SurfaceDataOps *source, const jint sourceFo
     const SKContext &context = SKContext::current();
     if (sx2 <= sx1 || sy2 <= sy1 || destRect.isEmpty()) {
         return;
+    }
+    if (SKSurfaceDataOps::from(source) == nullptr) {
+        // the source's lock clips the requested rect to the source's bounds, as ScaledBlit learns them
+        SurfaceDataRasInfo rasterInfo{};
+        rasterInfo.bounds = SurfaceDataBounds{.x1 = sx1, .y1 = sy1, .x2 = sx2, .y2 = sy2};
+        if (source == nullptr || source->Lock == nullptr
+                || source->Lock(env, source, &rasterInfo, SD_LOCK_READ) != SD_SUCCESS) {
+            return;
+        }
+        SurfaceData_InvokeUnlock(env, source, &rasterInfo);
+        SkRect sourceRect = SkRect::Make(SkIRect::MakeLTRB(sx1, sy1, sx2, sy2));
+        const SkIRect bounds = SkIRect::MakeLTRB(rasterInfo.bounds.x1, rasterInfo.bounds.y1,
+                                                 rasterInfo.bounds.x2, rasterInfo.bounds.y2);
+        if (!clipToSourceBounds(&sourceRect, &destRect, SkRect::Make(bounds))) {
+            return;
+        }
+        sx1 = bounds.left();
+        sy1 = bounds.top();
+        sx2 = bounds.right();
+        sy2 = bounds.bottom();
     }
     const double scaleX = (sx2 - sx1) / static_cast<double>(destRect.width()),
                  scaleY = (sy2 - sy1) / static_cast<double>(destRect.height());
@@ -233,8 +272,11 @@ void SKBlitLoops::blit(JNIEnv *env, const jint packedParams, const jint sx1, con
     if (!image) {
         return;
     }
-    const SkRect destRect = SkRect::MakeLTRB(static_cast<SkScalar>(dx1), static_cast<SkScalar>(dy1),
-                                             static_cast<SkScalar>(dx2), static_cast<SkScalar>(dy2));
+    SkRect destRect = SkRect::MakeLTRB(static_cast<SkScalar>(dx1), static_cast<SkScalar>(dy1),
+                                       static_cast<SkScalar>(dx2), static_cast<SkScalar>(dy2));
+    if (!clipToSourceBounds(&sourceRect, &destRect, SkRect::MakeIWH(image->width(), image->height()))) {
+        return;
+    }
     const SkPaint paint = SKPaints::imageSourcePaint();
     drawImageQuad(image, sourceRect, destRect, samplingForHint(hint), paint);
 }
