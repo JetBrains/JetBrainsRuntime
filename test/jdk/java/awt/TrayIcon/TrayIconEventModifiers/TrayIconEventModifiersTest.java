@@ -200,46 +200,56 @@ public class TrayIconEventModifiersTest {
                 mousePressed = false;
 
                 robot.keyPress(keyTypes[j]);
-                robot.waitForIdle();
-                robot.mousePress(buttonTypes[i]);
+                try {
+                    robot.waitForIdle();
+                    robot.mousePress(buttonTypes[i]);
+                    boolean buttonPressed = true;
+                    try {
+                        if (! mousePressed) {
+                            synchronized (mouseLock) {
+                                try {
+                                    mouseLock.wait(3000);
+                                } catch (Exception e) {
+                                }
+                            }
+                        }
+                        if (! mousePressed) {
+                            if (! SystemTrayIconHelper.skip(buttonTypes[i]))
+                                throw new RuntimeException("FAIL: mousePressed not triggered when " +
+                                        keyNames[j] + " + " + buttonNames[i] + " pressed");
+                        } else {
+                            int onMask = buttonMasks[i] | keyMasks[j];
+                            if ((modifiers & onMask) != onMask) {
+                                throw new RuntimeException("FAIL: getModifiersEx did not return " +
+                                        "the correct value when " + keyNames[j] + " + " +
+                                        buttonNames[i] + " pressed");
+                            }
+                        }
 
-                if (! mousePressed) {
-                    synchronized (mouseLock) {
-                        try {
-                            mouseLock.wait(3000);
-                        } catch (Exception e) {
+                        mouseReleased = false;
+                        mouseClicked = false;
+                        buttonPressed = false;
+                        robot.mouseRelease(buttonTypes[i]);
+                    } finally {
+                        if (buttonPressed) {
+                            robot.mouseRelease(buttonTypes[i]);
                         }
                     }
-                }
-                if (! mousePressed) {
-                    if (! SystemTrayIconHelper.skip(buttonTypes[i]))
-                        throw new RuntimeException("FAIL: mousePressed not triggered when " +
-                                keyNames[j] + " + " + buttonNames[i] + " pressed");
-                } else {
-                    int onMask = buttonMasks[i] | keyMasks[j];
-                    if ((modifiers & onMask) != onMask) {
-                        throw new RuntimeException("FAIL: getModifiersEx did not return " +
-                                "the correct value when " + keyNames[j] + " + " +
-                                buttonNames[i] + " pressed");
-                    }
-                }
 
-                mouseReleased = false;
-                mouseClicked = false;
-                robot.mouseRelease(buttonTypes[i]);
-
-                if (! mouseReleased) {
-                    synchronized (mouseLock) {
-                        try {
-                            mouseLock.wait(3000);
-                        } catch (Exception e) {
+                    if (! mouseReleased) {
+                        synchronized (mouseLock) {
+                            try {
+                                mouseLock.wait(3000);
+                            } catch (Exception e) {
+                            }
                         }
                     }
-                }
 
-                robot.waitForIdle(1000);
-                robot.keyRelease(keyTypes[j]);
-                robot.waitForIdle(1000);
+                    robot.waitForIdle(1000);
+                } finally {
+                    robot.keyRelease(keyTypes[j]);
+                    robot.waitForIdle(1000);
+                }
 
                 if (! mouseReleased) {
                     if (! SystemTrayIconHelper.skip(buttonTypes[i]))

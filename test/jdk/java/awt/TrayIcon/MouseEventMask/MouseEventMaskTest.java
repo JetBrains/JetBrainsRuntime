@@ -148,21 +148,29 @@ public class MouseEventMaskTest {
             mouseEventTriggered = false;
             robot.mousePress(buttonTypes[i]);
 
-            if (! mouseEventTriggered) {
-                synchronized (mouseEventLock) {
-                    try {
-                        mouseEventLock.wait(3000);
-                    } catch (Exception e) {
+            boolean buttonPressed = true;
+            try {
+                if (! mouseEventTriggered) {
+                    synchronized (mouseEventLock) {
+                        try {
+                            mouseEventLock.wait(3000);
+                        } catch (Exception e) {
+                        }
                     }
                 }
-            }
-            if (! mouseEventTriggered)
-                if (! SystemTrayIconHelper.skip(buttonTypes[i]) )
-                    throw new RuntimeException("FAIL: AWTEventListener not notified when " +
-                        buttonNames[i] + " pressed on TrayIcon");
+                if (! mouseEventTriggered)
+                    if (! SystemTrayIconHelper.skip(buttonTypes[i]) )
+                        throw new RuntimeException("FAIL: AWTEventListener not notified when " +
+                                buttonNames[i] + " pressed on TrayIcon");
 
-            mouseEventTriggered = false;
-            robot.mouseRelease(buttonTypes[i]);
+                mouseEventTriggered = false;
+                buttonPressed = false;
+                robot.mouseRelease(buttonTypes[i]);
+            } finally {
+                if (buttonPressed) {
+                    robot.mouseRelease(buttonTypes[i]);
+                }
+            }
             if (! mouseEventTriggered) {
                 synchronized (mouseEventLock) {
                     try {
