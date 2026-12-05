@@ -210,4 +210,14 @@ private:
 #endif
 };
 
+#if INCLUDE_ZGC
+// Excludes enhanced class redefinition for the duration of a ZGC major cycle. The scope object
+// guarantees zgc_major_end() on every exit, including the abortpoint() return at VM shutdown.
+class ZGCMajorRedefinitionScope : public StackObj {
+ public:
+  ZGCMajorRedefinitionScope()  { if (AllowEnhancedClassRedefinition) VM_EnhancedRedefineClasses::zgc_major_begin(); }
+  ~ZGCMajorRedefinitionScope() { if (AllowEnhancedClassRedefinition) VM_EnhancedRedefineClasses::zgc_major_end(); }
+};
+#endif
+
 #endif // SHARE_VM_PRIMS_JVMTIREDEFINECLASSES2_HPP

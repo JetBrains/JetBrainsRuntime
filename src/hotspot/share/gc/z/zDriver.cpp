@@ -473,11 +473,8 @@ void ZDriverMajor::run_thread() {
     // Wait for GC request
     const ZDriverRequest request = _port.receive();
 
-    if (AllowEnhancedClassRedefinition) {
-      // (DCEVM) Exclude enhanced class redefinition, must precede the driver lock
-      VM_EnhancedRedefineClasses::zgc_major_begin();
-    }
-
+    // (DCEVM) Exclude enhanced class redefinition, must precede the driver lock
+    ZGCMajorRedefinitionScope redefinition_scope;
     ZDriverLocker locker;
 
     ZBreakpoint::at_before_gc();
@@ -486,11 +483,6 @@ void ZDriverMajor::run_thread() {
 
     // Run GC
     gc(request);
-
-    if (AllowEnhancedClassRedefinition) {
-      // (DCEVM) Allow enhanced class redefinition again
-      VM_EnhancedRedefineClasses::zgc_major_end();
-    }
 
     abortpoint();
 
