@@ -1,14 +1,18 @@
 java/awt/event/MouseEvent/AcceptExtraButton/AcceptExtraButton.java JBR-9925 fedora-kde
-java/awt/event/MouseEvent/MouseWheelEventAbsoluteCoordsTest/MouseWheelEventAbsoluteCoordsTest.java JBR-9925 fedora-kde
+java/awt/event/MouseEvent/MenuDragMouseEventAbsoluteCoordsTest/MenuDragMouseEventAbsoluteCoordsTest.java JBR-9561 linux-all
+java/awt/event/MouseEvent/MouseWheelEventAbsoluteCoordsTest/MouseWheelEventAbsoluteCoordsTest.java JBR-9561,JBR-9925 fedora-kde,linux-all
 java/awt/font/Emoji/ComplexEmoji.java JBR-9701 fedora-gnome,fedora-kde
 java/awt/font/Emoji/EmojiVariation.java JBR-9806 fedora-gnome,fedora-kde
 java/awt/font/GlyphVector/LayoutCompatTest.java JBR-8262 linux-all
+java/awt/FullScreen/MultimonFullscreenTest/MultimonDeadlockTest.java JBR-10801 linux-all
 java/awt/FullScreen/SetFSWindow/FSFrame.java JBR-9925 fedora-kde
 java/awt/FullScreen/SetFullScreenTest.java 8332155 linux-x64
+java/awt/GraphicsEnvironment/LoadLock/GE_init3.java JBR-9561 linux-all
 java/awt/MenuShortcut/FunctionKeyShortcut.java JBR-7932 linux-all
 java/awt/Multiscreen/MultiScreenCheckScreenIDTest.java JBR-8263 linux-x64
 java/awt/Multiscreen/WindowGCChangeTest/WindowGCChangeTest.java ubuntu-24.04-x64
-java/awt/Paint/RepaintOnAWTShutdown.java JBR-9925 fedora-kde
+java/awt/Paint/RepaintOnAWTShutdown.java JBR-9561,JBR-9925 linux-all,fedora-kde
+java/awt/Toolkit/RealSync/RealSyncOnEDT.java JBR-9561 linux-all
 
 javax/swing/JComponent/6989617/bug6989617.java JBR-8796 ubuntu-22.04-aarch64,ubuntu-22.04-x64,ubuntu-24.04-aarch64,ubuntu-24.04-x64
 javax/swing/JDesktopPane/TestDesktopManagerNPE.java JBR-8449 linux-x64
@@ -20,4 +24,7 @@ javax/swing/JEditorPane/JEditorPaneFontFallback.java JBR-8305 linux-all
 javax/swing/JFormattedTextField/bug4741926.java JBR-7530,JBR-9321 linux-all,arch-gnome
 javax/swing/JPasswordField/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
 javax/swing/JSpinner/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
+javax/swing/system/6799345/TestShutdown.java JBR-10801 linux-all
 javax/swing/text/html/8031109/bug8031109.java JBR-10847 ubuntu-22.04-aarch64,ubuntu-22.04-x64,ubuntu-24.04-aarch64,ubuntu-24.04-x64
+javax/swing/text/View/8015853/bug8015853.java JBR-9561 linux-all
+javax/swing/text/Utilities/bug7045593.java JBR-9561 linux-all
