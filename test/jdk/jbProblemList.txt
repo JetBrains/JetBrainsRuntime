@@ -208,9 +208,9 @@ java/awt/EventQueue/6980209/bug6980209.java 8198615 macosx-all
 java/awt/Frame/SetMinimumSizeTest/SetMinimumSizeTest2.java JBR-5210 windows-all
 java/awt/Frame/ShapeNotSetSometimes/ShapeNotSetSometimes.java JBR-5210,JBR-6126,JBR-10206 windows-all,linux-5.18.2-arch1-1,macosx-all,ubuntu-24.04-aarch64,ubuntu-24.04-x64
 java/awt/grab/EmbeddedFrameTest1/EmbeddedFrameTest1.java 7080150,JBR-4880,8253184 macosx-all,windows-all
-java/awt/grab/GrabOnUnfocusableToplevel/GrabOnUnfocusableToplevel.java JBR-4880 windows-all
+java/awt/grab/GrabOnUnfocusableToplevel/GrabOnUnfocusableToplevel.java JBR-4880,JBR-9499 windows-all,linux-all
 java/awt/event/InputEvent/EventWhenTest/EventWhenTest.java 8168646 generic-all
-java/awt/MenuBar/8007006/bug8007006.java JBR-9213 macosx-26.0
+java/awt/MenuBar/8007006/bug8007006.java JBR-10906 macosx-aarch64
 java/awt/MenuShortcut/FunctionKeyShortcut.java JBR-8732,JBR-9207 windows-all,fedora-kde
 java/awt/Mixing/AWT_Mixing/HierarchyBoundsListenerMixingTest.java 8049405,8253184 generic-all
 java/awt/Mixing/AWT_Mixing/MixingFrameResizing.java 8049405,8253184 generic-all
@@ -716,7 +716,7 @@ java/awt/JAWT/JAWT.sh 8197798 windows-all,linux-all
 java/awt/datatransfer/ConstructFlavoredObjectTest/ConstructFlavoredObjectTest.java 8202860 linux-all
 java/awt/FileDialog/FilenameFilterTest/FilenameFilterTest.java 8202882,JBR-1147 linux-all,macosx-all
 java/awt/Focus/NonFocusableBlockedOwnerTest/NonFocusableBlockedOwnerTest.java 7124275 macosx-all
-java/awt/Focus/NonFocusableWindowTest/NonfocusableOwnerTest.java JBR-7299 linux-all
+java/awt/Focus/NonFocusableWindowTest/NonfocusableOwnerTest.java JBR-7299,JBR-10788 linux-all,windows-aarch64
 java/awt/Focus/NoFocusOwnerAWTTest.java JBR-5825 windows-all
 java/awt/Focus/NoFocusOwnerSwingTest.java JBR-5825 windows-all
 java/awt/Focus/TranserFocusToWindow/TranserFocusToWindow.java 6848810,JBR-5210 macosx-all,linux-all,windows-all
@@ -729,6 +729,7 @@ java/awt/Mouse/GetMousePositionTest/GetMousePositionWithOverlay.java 8253184 win
 java/awt/Mouse/MouseDragEvent/MouseDraggedTest.java 8080676,8253184 linux-all,windows-all
 java/awt/Mouse/MouseModifiersUnitTest/MouseModifiersInKeyEvent.java 8157147 linux-all,windows-all
 java/awt/Mouse/MouseWheelAbsXY/MouseWheelAbsXY.java 8253184 windows-all
+java/awt/Toolkit/ToolkitPropertyTest/ToolkitPropertyTest_Disable.java JBR-6509 generic-all
 java/awt/Toolkit/ToolkitPropertyTest/ToolkitPropertyTest_Enable.java 6847163 linux-all,windows-all
 java/awt/xembed/server/RunTestXEmbed.java 7034201 linux-all
 java/awt/Modal/ModalFocusTransferTests/FocusTransferDialogsDocModalTest.java 8164473 linux-all
@@ -867,6 +868,10 @@ java/net/DatagramSocket/DatagramSocketExample.java              8144003,JBR-8455
 java/net/DatagramSocket/DatagramSocketMulticasting.java         8144003,JBR-8455,JBR-8456,8308807,JBR-9229 macosx-all,aix-ppc64,fedora-kde
 
 java/net/httpclient/ConcurrentResponses.java JBR-8827 windows-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#async 8393427 macosx-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#async-proxy 8393427 macosx-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#sync 8393427 macosx-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#sync-proxy 8393427 macosx-aarch64
 java/net/httpclient/HttpClientLocalAddrTest.java JBR-8827 windows-aarch64
 java/net/httpclient/ManyRequests.java JBR-8827 windows-aarch64
 java/net/httpclient/ManyRequests2.java JBR-8901 windows-aarch64
@@ -880,6 +885,7 @@ java/net/MulticastSocket/SetLoopbackMode.java                   7122846,JBR-9229
 java/net/MulticastSocket/SetOutgoingIf.java 8321217,JBR-8828 macosx-14.7.3,macosx-14.7.4,macosx-14.7.5,macosx-all
 
 java/net/MulticastSocket/Test.java                              7145658,JBR-9229 macosx-all,fedora-kde
+java/net/Socket/SetSoLinger.java.SetSoLinger 8392732 macosx-aarch64
 java/net/URL/EarlyOrDelayedParsing.java JBR-9829 fedora-kde,fedora-gnome
 
 ############################################################################
@@ -936,6 +942,7 @@ com/sun/nio/sctp/SctpChannel/SocketOptionTests.java             8141694 linux-al
 
 # jdk_security
 
+sun/security/lib/cacerts/VerifyCACerts.java 8303772 generic-all
 sun/security/lib/CheckBlockedCerts.java JBR-8979 generic-all
 sun/security/mscapi/CngCipher.java JBR-8508 windows-all
 sun/security/mscapi/DupAlias.java JBR-8701 windows-all
@@ -1198,6 +1205,7 @@ javax/swing/JInternalFrame/5066752/bug5066752.java 8253184 windows-all
 javax/swing/JInternalFrame/8160248/JInternalFrameDraggingTest.java JBR-6546 windows-x64
 javax/swing/JInternalFrame/8020708/bug8020708.java JBR-4879,JBR-6512 windows-all,linux-all
 javax/swing/JInternalFrame/8069348/bug8069348.java 8253184,JBR-900 macosx-aarch64,windows-all
+javax/swing/Popup/6514582/bug6514582.java JBR-10829 macosx-all
 javax/swing/text/DefaultEditorKit/4278839/bug4278839.java CODETOOLS-7901623 windows-all
 javax/swing/text/GlyphPainter2/6427244/bug6427244.java JBR-896 windows-all
 javax/swing/text/JTextComponent/5074573/bug5074573.java CODETOOLS-7901623,JBR-5386 windows-all,linux-all

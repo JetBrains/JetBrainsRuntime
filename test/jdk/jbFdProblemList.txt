@@ -111,6 +111,7 @@
 
 ############################################################################
 
+java/awt/Choice/ChoiceGeneratesItemEvents.java JBR-6284 linux-all
 java/awt/datatransfer/MissedHtmlAndRtfBug/MissedHtmlAndRtfBug.java JBR-10749 macosx-all
 java/awt/datatransfer/UnicodeTransferTest/UnicodeTransferTest.java JBR-10749 macosx-all
 java/awt/dnd/DragOverDropTargetPerformanceTest.java 8398009,JBR-8150 macosx-aarch64,windows-x64
@@ -134,14 +135,16 @@ javax/swing/border/TestTitledBorderLeak.java JBR-9272,JBR-10136 macosx-14.8,maco
 javax/swing/JButton/TestMnemonicAction.java JBR-6508 windows-all,linux-all,macosx-all
 javax/swing/JComboBox/8072767/bug8072767.java JBR-5540 windows-all,macosx-all
 javax/swing/JOptionPane/8081019/bug8081019.java JBR-10749 macosx-all
-javax/swing/JProgressBar/8161664/ProgressBarMemoryLeakTest.java JBR-8926 macosx-x64
+javax/swing/JProgressBar/8161664/ProgressBarMemoryLeakTest.java JBR-8926 macosx-all
 javax/swing/JWindow/ShapedAndTranslucentWindows/PerPixelTranslucentCanvas.java JBR-7404 macosx-all
 javax/swing/JWindow/ShapedAndTranslucentWindows/PerPixelTranslucentGradient.java JBR-9446 macosx-all
 javax/swing/plaf/synth/7158712/bug7158712.java 8322653,JBR-9061 macosx-all,ubuntu-22.04-x64,ubuntu-22.04-aarch64
 javax/swing/UI/UnninstallUIMemoryLeaks/UnninstallUIMemoryLeaks.java JBR-5952,JBR-6274 windows-all,macosx-all
 
 jb/build/ResolveSymbolsTest/ResolveSymbolsRealEnv.java JBR-8544 linux-all
+jb/java/awt/Graphics2D/SKUnavailableTest.java  JBR-10749 macosx-all
 jb/java/awt/Window/UndecoratedDialogInTransientsChain.java JBR-8710 windows-aarch64
+jb/java/awt/Toolkit/WToolkitShutdownTest.java JBR-10913 windows-all
 jb/javax/swing/JDialog/JDialog1054.java JBR-5004 macosx-aarch64
 
 sun/awt/dnd/8024061/bug8024061.java JBR-9033 windows-all
