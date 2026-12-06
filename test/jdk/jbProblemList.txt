@@ -330,7 +330,7 @@ java/awt/Window/ShapedAndTranslucentWindows/Translucent.java 8222328 windows-all
 java/awt/Window/AlwaysOnTop/AlwaysOnTopEvenOfWindow.java JBR-6686 linux-all
 java/awt/Window/AlwaysOnTop/AutoTestOnTop.java 6847593,8253184 linux-all,windows-all
 java/awt/Window/AlwaysOnTop/TestAlwaysOnTopBeforeShow.java JBR-6661 windows-x64
-java/awt/Window/Grab/GrabTest.java 8253184 windows-all
+java/awt/Window/Grab/GrabTest.java 8253184,8397244 windows-all,macosx-aarch64
 java/awt/Window/GrabSequence/GrabSequence.java 6848409 macosx-all,linux-all
 java/awt/Window/LocationAtScreenCorner/LocationAtScreenCorner.java 8203371 linux-all
 java/awt/FontClass/FontAccess.java JBR-5225 windows-all
@@ -499,7 +499,7 @@ java/awt/Modal/ModalBlockingTests/UnblockedDialogModelessTest.java 8253184 windo
 java/awt/Modal/ModalBlockingTests/UnblockedDialogNonModalTest.java 8253184 windows-all
 java/awt/Modal/ModalBlockingTests/UnblockedDialogSetModalTest.java 8253184 windows-all
 java/awt/Modal/ModalBlockingTests/UnblockedDialogToolkitModalTest.java 8253184 windows-all
-java/awt/Modal/ModalDialogOrderingTest/ModalDialogOrderingTest.java 8253184 windows-all
+java/awt/Modal/ModalDialogOrderingTest/ModalDialogOrderingTest.java 8392521,8253184 macosx-all,windows-all
 java/awt/Modal/ModalExclusionTests/ApplicationExcludeFrameFileTest.java 8047179,8253184 linux-all,macosx-all,windows-all
 java/awt/Modal/ModalExclusionTests/ApplicationExcludeDialogFileTest.java 8047179,8253184 linux-all,macosx-all,windows-all
 java/awt/Modal/ModalExclusionTests/ApplicationExcludeDialogPageSetupTest.java 8196431,8253184 linux-all,macosx-all,windows-all
