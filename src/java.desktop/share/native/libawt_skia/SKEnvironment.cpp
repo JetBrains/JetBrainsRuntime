@@ -66,10 +66,10 @@ Java_sun_java2d_skia_SKEnvironment_glyphCacheCountersNative(JNIEnv *env, jclass)
 
 JNIEXPORT void JNICALL
 Java_sun_java2d_skia_SKEnvironment_configureNative(JNIEnv *, jclass, const jint glyphCacheTexels,
-                                                   const jboolean softwareAdapter)
+                                                   const jboolean softwareAdapter, const jint dawnPresentMode)
 {
     SK_ENTRY_LOCK;
-    SKConfiguration::configure(glyphCacheTexels, softwareAdapter == JNI_TRUE);
+    SKConfiguration::configure(glyphCacheTexels, softwareAdapter == JNI_TRUE, dawnPresentMode);
 }
 
 } // extern "C"

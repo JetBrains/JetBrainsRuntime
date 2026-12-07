@@ -45,6 +45,7 @@ constexpr jint GLYPH_CACHE_TEXEL_STEP = 32;
 struct Configuration {
     jint glyphCacheTexels = DEFAULT_GLYPH_CACHE_TEXELS;
     bool softwareAdapter = false;     // the software adapter usable (SKEnvironment.SOFTWARE_ADAPTER)
+    SKConfiguration::DawnPresentMode dawnPresentMode = SKConfiguration::DawnPresentMode::DEFAULT;
     bool errorTraces = false;         // J2D_TRACE_LEVEL at J2D_TRACE_ERROR or above
 };
 
@@ -68,9 +69,13 @@ Configuration gConfiguration;
 
 } // namespace
 
-void SKConfiguration::configure(const jint glyphCacheTexels, const bool softwareAdapter) {
+void SKConfiguration::configure(const jint glyphCacheTexels, const bool softwareAdapter, const jint dawnPresentMode) {
     gConfiguration.errorTraces = traceLevel() >= J2D_TRACE_ERROR;
     gConfiguration.softwareAdapter = softwareAdapter;
+    if (dawnPresentMode >= static_cast<jint>(DawnPresentMode::DEFAULT)
+            && dawnPresentMode <= static_cast<jint>(DawnPresentMode::FIFO)) {
+        gConfiguration.dawnPresentMode = static_cast<DawnPresentMode>(dawnPresentMode);
+    }
     if (glyphCacheTexels >= MIN_GLYPH_CACHE_TEXELS && glyphCacheTexels <= MAX_GLYPH_CACHE_TEXELS
             && glyphCacheTexels % GLYPH_CACHE_TEXEL_STEP == 0) {
         gConfiguration.glyphCacheTexels = glyphCacheTexels;
@@ -83,6 +88,10 @@ jint SKConfiguration::glyphCacheTexels() {
 
 bool SKConfiguration::softwareAdapter() {
     return gConfiguration.softwareAdapter;
+}
+
+SKConfiguration::DawnPresentMode SKConfiguration::dawnPresentMode() {
+    return gConfiguration.dawnPresentMode;
 }
 
 bool SKConfiguration::errorTraces() {
