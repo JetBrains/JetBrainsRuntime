@@ -29,6 +29,7 @@ package sun.awt.wl;
 import sun.awt.AWTAccessor;
 import sun.awt.AWTAccessor.ComponentAccessor;
 import sun.awt.PaintEventDispatcher;
+import sun.awt.PeerEvent;
 import sun.awt.SunToolkit;
 import sun.awt.event.IgnorePaintEvent;
 import sun.awt.image.SunVolatileImage;
@@ -119,6 +120,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     private boolean repositionPopup = false; // protected by stateLock
     private boolean resizePending = false; // protected by stateLock
     private Point compositorProvidedPopupOffset = null; // in Wayland surface units, protected by stateLock
+    private int nativeGeneration = 0; // protected by stateLock
+    private volatile WLGraphicsConfig graphicsConfiguration = null; // writes protected by stateLock
 
     protected LWMouseEventDispatcher mouseEventDispatcher;
 
@@ -176,6 +179,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         this.background = target.isBackgroundSet() ? target.getBackground() : SystemColor.window;
         Dimension size = constrainSize(target.getBounds().getSize());
         final WLGraphicsConfig gc = (WLGraphicsConfig) target.getGraphicsConfiguration();
+        this.graphicsConfiguration = gc;
         final WLScale scale = gc.getScale();
         wlGeometry = new WLGeometry(scale).withJavaSize(size.width, size.height);
         surfaceData = gc.createSurfaceData(this);
@@ -421,6 +425,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             if (this.visible == v) return;
 
             this.visible = v;
+            ++nativeGeneration;
         }
         if (v) {
             String title = getTitle();
@@ -525,7 +530,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         APP_REQUESTED,
         CONFIGURE_COMPOSITOR_CHOSEN,
         CONFIGURE_CLIENT_CHOSEN,
-        SCALE_CHANGED,
+        GRAPHICS_CONFIGURATION_CHANGED,
     }
 
     /**
@@ -550,8 +555,8 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             }
         }
 
-        // scale changed = always need to update surface data for new GC
-        if (oldGeometry.equals(newGeometry) && reason != GeometryUpdateReason.SCALE_CHANGED) {
+        // GC changed = always need to update surface data for new GC
+        if (oldGeometry.equals(newGeometry) && reason != GeometryUpdateReason.GRAPHICS_CONFIGURATION_CHANGED) {
             return false;
         }
 
@@ -572,13 +577,40 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         if (javaSizeChanged) {
             WLToolkit.postEvent(new ComponentEvent(getTarget(), ComponentEvent.COMPONENT_RESIZED));
         }
-        postPaintEvent();
+        if (reason != GeometryUpdateReason.GRAPHICS_CONFIGURATION_CHANGED) {
+            postPaintEvent();
+        }
         afterGeometryUpdated(oldGeometry, newGeometry);
 
         return surfaceSizeChanged;
     }
 
     protected void afterGeometryUpdated(WLGeometry oldGeometry, WLGeometry newGeometry) {}
+
+    private void updateGraphicsConfiguration(WLGraphicsConfig newGC) {
+        synchronized (getStateLock()) {
+            final WLGraphicsConfig curGC = this.graphicsConfiguration;
+            final WLScale curScale = getScale();
+            if (newGC == curGC && newGC.getScale().equals(curScale)) {
+                return;
+            }
+            this.graphicsConfiguration = newGC;
+        }
+        updateGeometry(
+                g -> g.withScale(this.graphicsConfiguration.getScale()),
+                GeometryUpdateReason.GRAPHICS_CONFIGURATION_CHANGED);
+        performDeferred(() -> {
+            final WLGraphicsConfig gc = this.graphicsConfiguration;
+            if (!targetIsWlPopup() && !WLKWinHelperState.isEnabled()) {
+                // toplevels are assumed to be located at (0, 0) of their output
+                resetTargetLocationTo(gc);
+            }
+            if (target.getGraphicsConfiguration() != gc) {
+                AWTAccessor.getComponentAccessor().setGraphicsConfiguration(target, gc);
+            }
+            postPaintEvent();
+        });
+    }
 
     void updateSurfaceData() {
         performLocked(() -> {
@@ -898,7 +930,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             // Popup's Window location is the "location on screen"
             return popup.getLocation();
         } else {
-            GraphicsConfiguration graphicsConfig = target.getGraphicsConfiguration();
+            GraphicsConfiguration graphicsConfig = getGraphicsConfiguration();
             if (graphicsConfig != null) {
                 return graphicsConfig.getBounds().getLocation();
             } else {
@@ -916,7 +948,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             return false;
         } else {
             // Toplevels are assumed to be always located at (0, 0) of their respective monitors.
-            return resetTargetLocationTo(target.getGraphicsConfiguration());
+            return resetTargetLocationTo(getGraphicsConfiguration());
         }
     }
 
@@ -1063,7 +1095,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     @Override
     public ColorModel getColorModel() {
-        GraphicsConfiguration graphicsConfig = target.getGraphicsConfiguration();
+        GraphicsConfiguration graphicsConfig = getGraphicsConfiguration();
         if (graphicsConfig != null) {
             return graphicsConfig.getColorModel();
         }
@@ -1154,7 +1186,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     @Override
     public Image createImage(int width, int height) {
-        WLGraphicsConfig graphicsConfig = (WLGraphicsConfig) target.getGraphicsConfiguration();
+        WLGraphicsConfig graphicsConfig = (WLGraphicsConfig) getGraphicsConfiguration();
         return graphicsConfig.createAcceleratedImage(target, width, height);
     }
 
@@ -1165,7 +1197,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     @Override
     public GraphicsConfiguration getGraphicsConfiguration() {
-        return target.getGraphicsConfiguration();
+        return this.graphicsConfiguration;
     }
 
     @Override
@@ -1207,10 +1239,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     @Override
     public boolean updateGraphicsData(GraphicsConfiguration gc) {
-        final WLScale newScale = ((WLGraphicsConfig)gc).getScale();
-
-        updateGeometry(g -> g.scale().equals(newScale) ? g : g.withScale(newScale),
-                GeometryUpdateReason.SCALE_CHANGED);
+        updateGraphicsConfiguration((WLGraphicsConfig) gc);
 
         // Not sure what would need to have changed in Wayland's graphics configuration
         // to warrant destroying the peer and creating a new one from scratch.
@@ -1781,7 +1810,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             Window toplevel = getToplevelFor(popup.getParent());
             WLComponentPeer toplevelPeer = toplevel == null ? null : AWTAccessor.getComponentAccessor().getPeer(toplevel);
             Point toplevelOnScreen = toplevelPeer == null // highly unlikely, if at all possible
-                    ? target.getGraphicsConfiguration().getBounds().getLocation()
+                    ? getGraphicsConfiguration().getBounds().getLocation()
                     : toplevelPeer.getLocationOnScreen();
             resetTargetLocationTo(newX + toplevelOnScreen.x, newY + toplevelOnScreen.y);
         }
@@ -1817,19 +1846,13 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
 
     void notifyPopupDone() {
         assert targetIsWlPopup() : "This method must be invoked only for popups";
-        target.setVisible(false);
+        assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
+        performDeferred(() -> target.setVisible(false));
     }
 
     void notifyGraphicsConfigurationChanged(WLGraphicsConfig gc) {
         assert SunToolkit.isAWTLockHeldByCurrentThread() : "This method must be invoked while holding the AWT lock";
-        if (!targetIsWlPopup() && !WLKWinHelperState.isEnabled()) {
-            // toplevels are assumed to be located at (0, 0) of their output
-            resetTargetLocationTo(gc);
-        }
-        if (target.getGraphicsConfiguration() != gc) {
-            var acc = AWTAccessor.getComponentAccessor();
-            performUnlocked(() -> acc.setGraphicsConfiguration(target, gc));
-        }
+        updateGraphicsConfiguration(gc);
     }
 
     void updatePopupLocationFromParent() {
@@ -1917,26 +1940,31 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
         return defaultValue.get();
     }
 
-    // It's important not to take some other locks in AWT code (e.g. java.awt.Component.getTreeLock()) while holding the
-    // lock protecting native data. If the locks can be taken also in a different order, a deadlock might occur. If some
-    // code is known to be executed under native-data protection lock (e.g. Wayland event processing code), it can use
-    // this method to give up the lock temporarily, to be able to call the code employing other locks.
-    static void performUnlocked(Runnable task) {
-        WLToolkit.awtUnlock();
-        try {
-            task.run();
-        } finally {
-            WLToolkit.awtLock();
+    /**
+     * Enqueue a {@code task} on the EDT with NORMAL priority.
+     * The invocation is skipped if the component was shown or hidden since then.
+     * <p>
+     * It's important not to take some other locks in AWT code (e.g. java.awt.Component.getTreeLock()) while holding the
+     * lock protecting native data. If the locks can be taken also in a different order, a deadlock might occur. If some
+     * code is known to be executed under native-data protection lock (e.g. Wayland event processing code), it can use
+     * this method to defer processing until later, when no such lock is held.
+     */
+    void performDeferred(Runnable task) {
+        final int expectedGeneration;
+        synchronized (getStateLock()) {
+            expectedGeneration = this.nativeGeneration;
         }
-    }
-
-    static <T> T performUnlocked(Supplier<T> task) {
-        WLToolkit.awtUnlock();
-        try {
-            return task.get();
-        } finally {
-            WLToolkit.awtLock();
-        }
+        WLToolkit.postEvent(new PeerEvent(getTarget(), () -> {
+            synchronized (getTarget().getTreeLock()) {
+                final int currentGeneration;
+                synchronized (getStateLock()) {
+                    currentGeneration = this.nativeGeneration;
+                }
+                if (expectedGeneration == currentGeneration) {
+                    task.run();
+                }
+            }
+        }, 0));
     }
 
     static Window getNativelyFocusableOwnerOrSelf(Component component) {
