@@ -32,12 +32,18 @@
 
 namespace SKConfiguration {
 
+// The present mode sun.java2d.skia.dawn.presentMode asks Dawn's swap chains for (SKEnvironment.DAWN_PRESENT_MODES
+// names the values in this order); DEFAULT leaves the choice to the Dawn platform.
+enum class DawnPresentMode : jint { DEFAULT, IMMEDIATE, MAILBOX, FIFO };
+
 // glyphCacheTexels: the side of SKGlyphCache's textures (Java's glyph images); 0 or a value out of range keeps the default
 // softwareAdapter: whether the platform may render on its software adapter (SKEnvironment.SOFTWARE_ADAPTER)
-void configure(jint glyphCacheTexels, bool softwareAdapter);
+// dawnPresentMode: a DawnPresentMode's value; one out of range is DEFAULT
+void configure(jint glyphCacheTexels, bool softwareAdapter, jint dawnPresentMode);
 [[nodiscard]] jint glyphCacheTexels();     // the side SKGlyphCache creates its textures with
 // Whether a platform may render on its software adapter (WARP on Windows) where no hardware adapter is present.
 [[nodiscard]] bool softwareAdapter();
+[[nodiscard]] DawnPresentMode dawnPresentMode();   // the mode Dawn's swap chains take where they offer it
 // Whether the release traces of errors print (J2D_TRACE_LEVEL at J2D_TRACE_ERROR or above, Trace.c), read
 // once by configure: a check that only feeds such a trace (SKGraphicsConfig's texture paint images) runs only
 // then, and costs nothing otherwise.

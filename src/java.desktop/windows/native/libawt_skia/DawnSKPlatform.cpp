@@ -499,6 +499,45 @@ bool popErrorScopes(const DawnSKDevice &gpu, const char *what) {
     return succeeded;
 }
 
+// The present mode sun.java2d.skia.dawn.presentMode asks for (SKConfiguration::dawnPresentMode); nullopt
+// for the default.
+std::optional<wgpu::PresentMode> requestedPresentMode() {
+    switch (SKConfiguration::dawnPresentMode()) {
+        case SKConfiguration::DawnPresentMode::IMMEDIATE: return wgpu::PresentMode::Immediate;
+        case SKConfiguration::DawnPresentMode::MAILBOX: return wgpu::PresentMode::Mailbox;
+        case SKConfiguration::DawnPresentMode::FIFO: return wgpu::PresentMode::Fifo;
+        case SKConfiguration::DawnPresentMode::DEFAULT: break;
+    }
+    return std::nullopt;
+}
+
+// The swap chain's present mode among those it offers: Immediate, else Mailbox, else Fifo (the only
+// mode always offered). Windows present per paint cycle, more often than the display refreshes, and
+// under Mailbox and Fifo the copy into the swap chain waits on the GPU until the compositor gives a
+// buffer back (measured on D3D11 and D3D12: 5.5 to 6 ms, against 0.1 to 0.5 ms under Immediate). The
+// device has one queue, so all work submitted after the copy waits as well: a sync or a read-back
+// took up to a refresh, and presents blocked Swing's repaints. Immediate may tear where Windows flips
+// the window onto the screen directly (independent flip); Direct3D's windowed presents do not wait
+// for a vertical blank either. The requested mode wins where the swap chain offers it.
+wgpu::PresentMode choosePresentMode(const std::span<const wgpu::PresentMode> offered) {
+    const auto isOffered = [offered](const wgpu::PresentMode mode) {
+        return std::ranges::find(offered, mode) != offered.end();
+    };
+    if (const std::optional<wgpu::PresentMode> requested = requestedPresentMode(); requested.has_value()) {
+        if (isOffered(*requested)) {
+            return *requested;
+        }
+        J2dRlsTraceLn(J2D_TRACE_WARNING, "DawnSK: the swap chain does not offer the requested present mode %d"
+                      " (sun.java2d.skia.dawn.presentMode); the default applies", static_cast<int>(*requested));
+    }
+    for (const wgpu::PresentMode mode : {wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox}) {
+        if (isOffered(mode)) {
+            return mode;
+        }
+    }
+    return wgpu::PresentMode::Fifo;
+}
+
 // Swap chain configuration for the surface's window from what the swap chain
 // supports; false if it cannot take our BGRA8 copy.
 bool configureWindow(DawnSKSurface *surface, const bool opaque) {
@@ -509,15 +548,8 @@ bool configureWindow(DawnSKSurface *surface, const bool opaque) {
     }
     const std::span formats(capabilities.formats, capabilities.formatCount);
     const bool formatSupported = std::ranges::find(formats, SURFACE_FORMAT) != formats.end();
-    // Presents happen per queue flush, so they must not wait for a vblank:
-    // Mailbox, else Immediate, else Fifo (the only mode always offered).
-    auto presentMode = wgpu::PresentMode::Fifo;
-    for (const wgpu::PresentMode offered : std::span(capabilities.presentModes, capabilities.presentModeCount)) {
-        if (offered == wgpu::PresentMode::Mailbox
-                || (offered == wgpu::PresentMode::Immediate && presentMode != wgpu::PresentMode::Mailbox)) {
-            presentMode = offered;
-        }
-    }
+    const wgpu::PresentMode presentMode =
+            choosePresentMode(std::span(capabilities.presentModes, capabilities.presentModeCount));
     const std::span alphaModes(capabilities.alphaModes, capabilities.alphaModeCount);
     const bool opaqueSupported = std::ranges::find(alphaModes, wgpu::CompositeAlphaMode::Opaque) != alphaModes.end();
     if (const bool copyDestination = (capabilities.usages & wgpu::TextureUsage::CopyDst) == wgpu::TextureUsage::CopyDst;
