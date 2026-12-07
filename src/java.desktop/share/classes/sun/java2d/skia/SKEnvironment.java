@@ -75,6 +75,19 @@ public final class SKEnvironment {
      */
     private static final boolean SOFTWARE_ADAPTER = Boolean.getBoolean("sun.java2d.skia.softwareAdapter");
 
+    /** The names of SKConfiguration::DawnPresentMode's values (SKConfiguration.h), by value: 0 is the default. */
+    private static final String[] DAWN_PRESENT_MODES = {null, "immediate", "mailbox", "fifo"};
+
+    /**
+     * The present mode of the windows' swap chains on Dawn (WebGPU's modes), for debugging tearing and
+     * frame pacing: {@code sun.java2d.skia.dawn.presentMode=immediate} (a frame shows at once, and may
+     * tear where the window is flipped onto the screen directly), {@code mailbox} (the latest frame
+     * shows at the next vertical blank) or {@code fifo} (every frame shows, each at a vertical blank).
+     * Without it, or where a swap chain does not offer the mode named, the default applies
+     * (DawnSKPlatform.cpp); any other value warns as the backend starts, and keeps it.
+     */
+    private static final String DAWN_PRESENT_MODE = System.getProperty("sun.java2d.skia.dawn.presentMode");
+
     /**
      * Set once {@link #startOnce} ran, whether the backend started: a start is not
      * retried. Written after {@link #runningOn}, so that a reader who sees it sees the outcome.
@@ -135,7 +148,7 @@ public final class SKEnvironment {
             if (loadLibrary()) {
                 // before the start: the API creates its device as it starts, and the device takes
                 // the configuration then
-                configureNative(GLYPH_CACHE_TEXELS, SOFTWARE_ADAPTER);
+                configureNative(GLYPH_CACHE_TEXELS, SOFTWARE_ADAPTER, dawnPresentMode());
                 startedOn = startNative();
             }
         } catch (RuntimeException | LinkageError failure) {
@@ -189,7 +202,21 @@ public final class SKEnvironment {
     private static native String startNative();
 
     /** Hands the configuration to the native backend before any context exists. */
-    private static native void configureNative(int glyphCacheTexels, boolean softwareAdapter);
+    private static native void configureNative(int glyphCacheTexels, boolean softwareAdapter, int dawnPresentMode);
+
+    /** The value of SKConfiguration::DawnPresentMode that {@link #DAWN_PRESENT_MODE} names: the default (0) without one. */
+    private static int dawnPresentMode() {
+        if (DAWN_PRESENT_MODE == null) {
+            return 0;
+        }
+        for (int mode = 1; mode < DAWN_PRESENT_MODES.length; mode++) {
+            if (DAWN_PRESENT_MODES[mode].equalsIgnoreCase(DAWN_PRESENT_MODE)) {
+                return mode;
+            }
+        }
+        warn("sun.java2d.skia.dawn.presentMode=" + DAWN_PRESENT_MODE + " is none of immediate, mailbox and fifo: the default applies");
+        return 0;
+    }
 
     // ---- diagnostics, for the backend's tests (test/jdk/jb/java/awt/Graphics2D) ----------------------
 
