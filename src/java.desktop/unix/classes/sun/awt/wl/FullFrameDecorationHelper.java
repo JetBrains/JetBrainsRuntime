@@ -251,7 +251,7 @@ public abstract class FullFrameDecorationHelper extends FrameDecoration {
                 && peer.isFrameStateSupported(Frame.MAXIMIZED_BOTH)) {
             toggleMaximizedState();
         } else if (e.getID() == MouseEvent.MOUSE_MOVED && !pointerInside) {
-            peer.updateCursorImmediately();
+            WLToolkit.getCursorManager().updateCursorLaterForCurrentPeer();
         }
         // Return false for content-area events so they reach child components
         return !pointerInside;
