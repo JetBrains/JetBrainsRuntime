@@ -33,8 +33,9 @@
 // (AWT keeps the restored bounds) and its presents are no-ops for DWM. Fullscreen is
 // windowed fullscreen: the swap chain never enters exclusive fullscreen (no
 // SetFullscreenState; Dawn sets DXGI_MWA_NO_ALT_ENTER), so DWM composes it. Present runs on
-// the flusher thread under the render-queue lock and can block up to a vblank where only
-// Fifo is offered (Mailbox and Immediate do not wait). A swap chain belongs to one device:
+// the flusher thread under the render-queue lock and can block up to a vblank in a mode paced
+// to the refresh (Fifo, and Mailbox on Dawn's D3D11; choosePresentMode takes Immediate where
+// offered). A swap chain belongs to one device:
 // after a device loss the window's is released and a new one made (DawnSKConfigInfo::createSurface).
 // The swap chain's window belongs to AWT's toolkit thread, which must never wait for the flusher or
 // the event thread while a chain is created, configured or presented, as DXGI may SendMessage to it
