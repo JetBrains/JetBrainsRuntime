@@ -31,6 +31,8 @@ import sun.util.logging.PlatformLogger;
 
 import java.awt.Cursor;
 import java.awt.GraphicsConfiguration;
+import java.awt.Toolkit;
+import java.awt.event.InvocationEvent;
 
 public class WLCursorManager {
     private static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLCursorManager");
@@ -96,6 +98,7 @@ public class WLCursorManager {
 
     private final boolean isCursorShapeSupported; // Is wp_cursor_shape_manager_v1 supported?
 
+    private boolean cursorUpdatePending = false; // accessed under the 'instance' lock
     private Cursor currentCursor; // accessed under the 'instance' lock
 
     public static WLCursorManager getInstance() {
@@ -118,6 +121,24 @@ public class WLCursorManager {
         GraphicsConfiguration gc = peer.getGraphicsConfiguration();
         int scale = gc instanceof WLGraphicsConfig wlGC ? wlGC.getScale().display() : 1;
         setCursorTo(cursor, scale);
+    }
+
+    public void updateCursorLaterForCurrentPeer() {
+        synchronized (instance) {
+            if (cursorUpdatePending) {
+                return;
+            }
+            cursorUpdatePending = true;
+        }
+        WLToolkit.postEvent(new InvocationEvent(Toolkit.getDefaultToolkit(), () -> {
+            synchronized (instance) {
+                cursorUpdatePending = false;
+            }
+            final WLComponentPeer peer = WLToolkit.getInputState().peerForPointerEvents();
+            if (peer != null) {
+                updateCursorImmediatelyFor(peer);
+            }
+        }));
     }
 
     private void setCursorTo(Cursor c, int scale) {

@@ -1412,9 +1412,7 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
 
     @Override
     public void updateCursorLater(Window target) {
-        assert EventQueue.isDispatchThread() : "Current implementation assumes this method is invoked on EDT";
-        WLWindowPeer peer = AWTAccessor.getComponentAccessor().getPeer(target);
-        WLToolkit.getCursorManager().updateCursorImmediatelyFor(peer);
+        WLToolkit.getCursorManager().updateCursorLaterForCurrentPeer();
     }
 
     @Override
