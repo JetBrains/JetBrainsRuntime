@@ -88,17 +88,24 @@ void SKGlyphCache::drawBatches() {
     m_spriteBatch->flush();
 }
 
-// Two passes (LCD twoPass): the color is a uniform of the passes' shaders, so a batch holds one color and a color
-// change draws it (SKQuadBatch::begin). Before a sprite with this overlap extent joins this cache's batch, the open
-// batches of the context's other size buckets that it overlaps and that have another color are drawn first. The
-// sprite then composes over them as it was given.
+// Two passes: where the color is a uniform of the passes' shaders, a batch holds one color and a color change draws
+// it (SKQuadBatch::begin); where the sprites carry their colors (the LCD passes), a batch holds many. A sprite about
+// to join this cache's batch first draws the open batches of the context's other size buckets that hold an
+// overlapped sprite of another color; sprites of one color compose the same in either order. The sprite then
+// composes over them as it was given.
 // ReSharper disable once CppMemberFunctionMayBeConst - draws the siblings' batches
 void SKGlyphCache::drawOverlapped(const SkRect &extent) {
     for (const std::unique_ptr<SKGlyphCache> &other : m_siblings->caches) {
         if (other == nullptr || other.get() == this) {
             continue;
         }
-        if (other->m_spriteBatch->pending() && other->m_spriteBatch->overlaps(extent) && !other->m_spriteBatch->samePaint(m_paint)) {
+        const SKQuadBatch &batch = *other->m_spriteBatch;
+        if (!batch.pending()) {
+            continue;
+        }
+        // a batch whose sprites carry their colors is drawn first only for an overlapped sprite of another color
+        if (batch.colorPerVertex() ? batch.overlapsOtherColor(extent, m_paint.getColor())
+                                   : batch.overlaps(extent) && !batch.samePaint(m_paint)) {
             other->m_spriteBatch->flush();
         }
     }
