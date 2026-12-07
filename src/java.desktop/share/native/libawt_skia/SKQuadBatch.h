@@ -67,6 +67,13 @@ public:
     [[nodiscard]] virtual SkBlendMode passBlend(SKQuadBatchPass pass) const = 0;
     // Part of the batch key: what else the shaders depend on (the LCD contrast).
     [[nodiscard]] virtual int passKey() const = 0;
+    // The passes take the color per vertex (drawPasses) rather than from the batch's paint (passShader): a
+    // batch then merges colors as a plain color batch does, and a color change does not draw it.
+    [[nodiscard]] virtual bool colorPerVertex() const { return false; }
+    // Both passes over one mesh whose vertices carry their color (colorPerVertex), with the shaders passShader
+    // gave for the batch's first and second pass.
+    virtual void drawPasses(SkCanvas *, const sk_sp<SkShader> &, const sk_sp<SkShader> &, SkSpan<const SkPoint>,
+                            SkSpan<const SkPoint>, SkSpan<const SkColor>, SkSpan<const uint16_t>) const {}
 
 protected:
     ~SKQuadBatchTwoPass() = default;
@@ -91,6 +98,8 @@ class SKQuadBatch {
 public:
     static constexpr size_t VERTICES_PER_QUAD = 4;
     static constexpr size_t INDICES_PER_QUAD = 6;   // two triangles
+    // The two triangles of a quad, as offsets from its first vertex.
+    static constexpr std::array<uint16_t, INDICES_PER_QUAD> QUAD_INDICES = {0, 1, 2, 0, 2, 3};
     // A frame's worth of glyphs or tiles without a reallocation.
     static constexpr size_t RESERVED_QUADS = 1024;
     // The vertices of one mesh, well below the 16-bit indices' limit: every draw copies its mesh into a new
@@ -104,7 +113,7 @@ public:
         m_base.positions.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
         m_base.texCoords.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
         m_base.indices.reserve(INDICES_PER_QUAD * RESERVED_QUADS);
-        m_colors.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
+        m_base.colors.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
     }
 
     // Starts (or continues) a batch for canvas/paint/atlas; a different triple
@@ -114,8 +123,10 @@ public:
     // mesh paint is white, so tiles, glyphs and plain quads (spans, runs, rect
     // fills and outlines, lines) of many colors share one draw, and an atlas
     // batch one upload of the cells staged for them. A batch of one color
-    // carries no color data. A blender that takes the color as a uniform
-    // (XOR) and the LCD passes keep a batch per color. For plain quads the trade depends on the
+    // carries no color data. Two passes that take the color per vertex (the LCD
+    // passes, SKQuadBatchTwoPass::colorPerVertex) merge colors too, from the
+    // first quad on; a blender that takes the color as a uniform (XOR) and the
+    // other passes keep a batch per color. For plain quads the trade depends on the
     // GPU: on the Parallels VM's paravirtual D3D11 a colored-vertex mesh was
     // slower than separate single-color draws; on an RTX 3080 Ti
     // the separate draws are the cost (about 0.56 us of recording each), and
@@ -132,9 +143,11 @@ public:
         // the second of two overlapping LCD glyphs loses the first's coverage).
         // Such quads go to mesh layers drawn after the quads they overlap (push()).
         m_splitOnOverlap = !newPaint.asBlendMode().has_value() || passes != nullptr;
-        const bool mergeColors = passes == nullptr && newPaint.getShader() == nullptr
-                                 && newPaint.asBlendMode().has_value() && newPaint.getColorFilter() == nullptr
-                                 && newPaint.getMaskFilter() == nullptr;
+        const bool passColors = passes != nullptr && passes->colorPerVertex();
+        const bool mergeColors = passColors
+                                 || (passes == nullptr && newPaint.getShader() == nullptr
+                                     && newPaint.asBlendMode().has_value() && newPaint.getColorFilter() == nullptr
+                                     && newPaint.getMaskFilter() == nullptr);
         // begin() runs per primitive (thousands per frame): no paint copy on the
         // plain path; with merged colors the key is the paint in white
         bool same = sameTarget(newCanvas, atlas, passes);
@@ -150,7 +163,7 @@ public:
         if (same) {
             if (mergeColors && newPaint.getColor() != m_color) {
                 if (!m_colorPerVertex) {   // promote: the quads so far all have the first color
-                    m_colors.assign(m_base.positions.size(), m_color);
+                    m_base.colors.assign(m_base.positions.size(), m_color);
                     m_colorPerVertex = true;
                 }
                 m_color = newPaint.getColor();
@@ -167,7 +180,7 @@ public:
             m_paint.setColor(SK_ColorWHITE);   // the color is not part of the key
         }
         m_color = newPaint.getColor();
-        m_colorPerVertex = false;
+        m_colorPerVertex = passColors;   // passes that take the color per vertex take it from the first quad on
         m_atlasImage = atlas;
         m_twoPass = passes;
         m_twoPassKey = passKeyOf(passes);
@@ -242,6 +255,25 @@ public:
         }
         return false;
     }
+
+    // A pending quad of another color than `color` has an overlap extent that intersects `rect`.
+    [[nodiscard]] bool overlapsOtherColor(const SkRect &rect, const SkColor color) const {
+        if (m_canvas == nullptr || rect.isEmpty() || !SkRect::Intersects(m_tracked, rect)) {
+            return false;
+        }
+        if (m_base.overlap(rect, color) == Mesh::Overlap::OtherColor) {
+            return true;
+        }
+        for (size_t layerIndex = 0; layerIndex < m_layerCount; layerIndex++) {
+            if (m_layers[layerIndex].overlap(rect, color) == Mesh::Overlap::OtherColor) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The quads carry their colors (a plain batch of several colors, or passes that take the color per vertex).
+    [[nodiscard]] bool colorPerVertex() const { return m_colorPerVertex; }
 
     // Axis-aligned sprite from the atlas at (atlasX, atlasY). `ink`, if given, is the
     // part of the sprite that carries coverage, relative to its origin: the
@@ -350,14 +382,18 @@ private:
         std::vector<SkPoint> positions;
         std::vector<SkPoint> texCoords;
         std::vector<uint16_t> indices;
+        std::vector<SkColor> colors;   // per vertex, when the batch's colors travel per vertex
         std::vector<SkRect> bounds;
+        std::vector<SkColor> boundsColors;   // the color of each tracked extent's quad
         std::vector<uint16_t> buckets[BUCKET_COUNT];   // indices into `bounds` by grid cell
 
         void clear() {
             positions.clear();
             texCoords.clear();
             indices.clear();
+            colors.clear();
             bounds.clear();
+            boundsColors.clear();
             for (auto &bucket : buckets) {
                 bucket.clear();
             }
@@ -380,9 +416,10 @@ private:
             }
         }
 
-        void addBounds(const SkRect &rect) {
+        void addBounds(const SkRect &rect, const SkColor color) {
             const auto index = static_cast<uint16_t>(bounds.size());
             bounds.push_back(rect);
+            boundsColors.push_back(color);
             cells(rect, [&](const int bucket) { buckets[bucket].push_back(index); });
         }
 
@@ -394,6 +431,24 @@ private:
                 }
             });
             return hit;
+        }
+
+        enum class Overlap { None, SameColor, OtherColor };
+        // Whether a tracked extent intersects `rect`, and whether one of them has another color than `color`.
+        [[nodiscard]] Overlap overlap(const SkRect &rect, const SkColor color) const {
+            auto result = Overlap::None;
+            cells(rect, [&](const int bucket) {
+                for (const uint16_t index : buckets[bucket]) {
+                    if (SkRect::Intersects(bounds[index], rect)) {
+                        if (boundsColors[index] != color) {
+                            result = Overlap::OtherColor;
+                        } else if (result == Overlap::None) {
+                            result = Overlap::SameColor;
+                        }
+                    }
+                }
+            });
+            return result;
         }
     };
 
@@ -426,12 +481,34 @@ private:
             if (!bounds.isEmpty()) {
                 // the layer after the last one holding a quad this one overlaps
                 size_t depth = 0;
-                if (m_base.overlaps(bounds)) {
-                    depth = 1;
-                    for (size_t layerIndex = 0; layerIndex < m_layerCount; layerIndex++) {
-                        if (m_layers[layerIndex].overlaps(bounds)) {
+                if (!m_colorPerVertex) {
+                    if (m_base.overlaps(bounds)) {
+                        depth = 1;
+                        for (size_t layerIndex = 0; layerIndex < m_layerCount; layerIndex++) {
+                            if (m_layers[layerIndex].overlaps(bounds)) {
+                                depth = layerIndex + 2;
+                            }
+                        }
+                    }
+                } else {
+                    // Quads of other colors do not commute where they overlap, in either order: such a quad draws
+                    // the batch first (as a color change does where the color is the batch's), so that the
+                    // overlaps the layers order are of one color only, as for a batch of one color.
+                    const Mesh::Overlap baseOverlap = m_base.overlap(bounds, m_color);
+                    bool otherColor = baseOverlap == Mesh::Overlap::OtherColor;
+                    if (baseOverlap != Mesh::Overlap::None) {
+                        depth = 1;
+                    }
+                    for (size_t layerIndex = 0; layerIndex < m_layerCount && !otherColor; layerIndex++) {
+                        const Mesh::Overlap layerOverlap = m_layers[layerIndex].overlap(bounds, m_color);
+                        otherColor = layerOverlap == Mesh::Overlap::OtherColor;
+                        if (layerOverlap != Mesh::Overlap::None && depth > 0) {
                             depth = layerIndex + 2;
                         }
+                    }
+                    if (otherColor) {
+                        drawPending();
+                        depth = 0;
                     }
                 }
                 target = layer(depth);
@@ -439,7 +516,7 @@ private:
                     drawPending();
                     target = &m_base;
                 }
-                target->addBounds(bounds);
+                target->addBounds(bounds, m_color);
                 m_tracked.join(bounds);
             }
         } else if (m_base.positions.size() + VERTICES_PER_QUAD > MAX_VERTICES) {
@@ -456,9 +533,9 @@ private:
                 target->texCoords.push_back(texCoords[corner]);
             }
         }
-        if (m_colorPerVertex) {   // base only: colors are never merged under splitOnOverlap
+        if (m_colorPerVertex) {
             for (size_t corner = 0; corner < VERTICES_PER_QUAD; corner++) {
-                m_colors.push_back(m_color);
+                target->colors.push_back(m_color);
             }
         }
         for (const uint16_t offset : QUAD_INDICES) {
@@ -466,21 +543,23 @@ private:
         }
     }
 
-    // The two triangles of a quad, as offsets from its first vertex.
-    static constexpr std::array<uint16_t, INDICES_PER_QUAD> QUAD_INDICES = {0, 1, 2, 0, 2, 3};
-
     void draw(const Mesh &mesh, const bool withColors) const {
         // kModulate: with per-vertex colors the mesh paint is white, so the
         // result is vertex color x atlas alpha (an alpha-only shader yields
         // the paint color times the coverage); without an atlas the vertex
         // color is the source.
         SkASSERT(mesh.texCoords.empty() || mesh.texCoords.size() == mesh.positions.size());   // a batch is textured or not
+        if (withColors && m_twoPass != nullptr) {
+            m_twoPass->drawPasses(m_canvas, m_meshPaint.refShader(), m_secondPaint.refShader(), mesh.positions,
+                                  mesh.texCoords, mesh.colors, mesh.indices);
+            return;
+        }
         const sk_sp<SkVertices> vertices = SkVertices::MakeCopy(SkVertices::kTriangles_VertexMode,
                                                                 static_cast<int>(mesh.positions.size()),
                                                                 mesh.positions.data(),
                                                                 mesh.texCoords.empty() ? nullptr
                                                                                        : mesh.texCoords.data(),
-                                                                withColors ? m_colors.data() : nullptr,
+                                                                withColors ? mesh.colors.data() : nullptr,
                                                                 static_cast<int>(mesh.indices.size()),
                                                                 mesh.indices.data());
         if (withColors) {
@@ -517,7 +596,7 @@ private:
             }
             draw(m_base, m_colorPerVertex);
             for (size_t layerIndex = 0; layerIndex < m_layerCount; layerIndex++) {
-                draw(m_layers[layerIndex], false);
+                draw(m_layers[layerIndex], m_colorPerVertex);
             }
         }
         m_base.clear();
@@ -525,7 +604,6 @@ private:
             m_layers[layerIndex].clear();
         }
         m_layerCount = 0;
-        m_colors.clear();
         m_tracked.setEmpty();
     }
 
@@ -547,14 +625,13 @@ private:
     std::vector<PaintCacheEntry> m_paintCache;   // begin()'s atlas paints, most recent first
     const SKQuadBatchTwoPass *m_twoPass = nullptr;
     int m_twoPassKey = 0;
-    bool m_colorPerVertex = false;     // a second color arrived: `m_colors` is filled
+    bool m_colorPerVertex = false;     // a second color arrived, or passes that take it per vertex: the meshes' colors are filled
     bool m_splitOnOverlap = false;     // a runtime blender or two passes: overlapping quads do not share a draw
     SkColor m_color = SK_ColorWHITE;   // of the quads being added
     sk_sp<SkImage> m_atlasImage;
     Mesh m_base;                       // the quads of the batch, or its first layer
     std::vector<Mesh> m_layers;        // quads overlapping an earlier layer's, drawn after it
     size_t m_layerCount = 0;           // layers in use; the rest keep their vectors for reuse
-    std::vector<SkColor> m_colors;     // per vertex of `m_base` when m_colorPerVertex
     SkRect m_tracked = SkRect::MakeEmpty();   // the union of the tracked overlap extents (overlaps()'s quick test)
 };
 
