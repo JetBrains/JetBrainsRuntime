@@ -44,10 +44,13 @@
 #include "sun_font_StrikeCache.h"
 #include "sun_java2d_skia_SKTextPipe.h"
 
+#include "include/core/SkBlender.h"
 #include "include/core/SkColorFilter.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
 #include "include/effects/SkRuntimeEffect.h"
 #include "include/core/SkMatrix.h"
+#include "include/core/SkMesh.h"
 #include "include/core/SkPixmap.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkSamplingOptions.h"
@@ -58,6 +61,7 @@
 #include <array>
 // ReSharper disable once CppUnusedIncludeDirective - powf, lroundf and floorf are used here
 #include <cmath>
+#include <cstddef>
 // ReSharper disable once CppUnusedIncludeDirective - memcpy is used here
 #include <cstring>
 #include <optional>
@@ -104,10 +108,12 @@ constexpr jlong NO_GLYPH_IMAGE = -1;
 // correction depends on the coverage and the channel's text value only, so it is
 // a 256x256 table, a row per 8-bit channel value and a column per 8-bit coverage,
 // built once per contrast and sampled as a texture (lcdTable): each channel reads
-// its row, which the text color gives as a uniform, so a new text color costs a
-// uniform, not a table (a table per color cost about 40 us each, mostly powf, and
-// a frame of many colors such as syntax highlighting paid it per color beyond the
-// tables kept). The coverage arrives in the atlas' RGB
+// its row, which the text color gives, so a new text color costs no table (a table
+// per color cost about 40 us each, mostly powf, and a frame of many colors such as
+// syntax highlighting paid it per color beyond the tables kept). The color travels
+// per vertex of a mesh (lcdMeshSpecifications), so glyphs of many colors share a
+// batch; where the mesh is unavailable it is a uniform of the passes' shaders
+// (lcdPassShader) and a batch holds one color. The coverage arrives in the atlas' RGB
 // channels. The addition is kSrcOver with a source alpha of 0 (Cs * cov + Cd), not kPlus: Graphite
 // blends kPlus in the shader wherever the destination is cheap to read (Vulkan's input attachment,
 // Metal's framebuffer fetch; ContextUtils.cpp, CanUseHardwareBlending), which costs a destination read
@@ -248,12 +254,164 @@ sk_sp<SkShader> lcdPassShader(const sk_sp<SkShader> &coverage, const SkPaint &pa
             SkData::MakeWithCopy(uniforms.data(), uniforms.size() * sizeof(float)), SkSpan(children, 2));
 }
 
+// The LCD passes over a mesh whose vertices carry their text color (SkMesh): the table rows and the second
+// pass' color come from the vertex instead of uniforms, so glyphs of every color share one mesh and one pair of
+// draws (a frame of syntax-colored text was a mesh per token). The mesh's fragment program samples the atlas
+// and the table itself, and its color is the result: the blender takes the destination of its blend (the
+// mesh's color) over the paint's white. Either pass may be null where the specification does not compile.
+struct LCDMeshVertex {
+    SkPoint position;
+    SkPoint atlasPosition;
+    std::array<uint8_t, 4> color;   // the text color's R, G, B, A (kUByte4_unorm)
+};
+static_assert(sizeof(LCDMeshVertex) == 20, "the specification's stride");
+
+const std::array<sk_sp<SkMeshSpecification>, 2> &lcdMeshSpecifications() {
+    static SKNeverDestroyed<std::array<sk_sp<SkMeshSpecification>, 2>> specifications;
+    static bool made = false;
+    if (!made) {
+        made = true;
+        using Attribute = SkMeshSpecification::Attribute;
+        using Varying = SkMeshSpecification::Varying;
+        const std::array attributes = {
+            Attribute{.type = Attribute::Type::kFloat2, .offset = offsetof(LCDMeshVertex, position),
+                      .name = SkString("position")},
+            Attribute{.type = Attribute::Type::kFloat2, .offset = offsetof(LCDMeshVertex, atlasPosition),
+                      .name = SkString("atlasPosition")},
+            Attribute{.type = Attribute::Type::kUByte4_unorm, .offset = offsetof(LCDMeshVertex, color),
+                      .name = SkString("color")},
+        };
+        // float, not half: the color picks the table's rows (an 8-bit index each)
+        const std::array varyings = {
+            Varying{.type = Varying::Type::kFloat2, .name = SkString("atlasPosition")},
+            Varying{.type = Varying::Type::kFloat4, .name = SkString("color")},
+        };
+        const SkString vertexProgram(R"(
+            Varyings main(const Attributes attributes) {
+                Varyings varyings;
+                varyings.position = attributes.position;
+                varyings.atlasPosition = attributes.atlasPosition;
+                varyings.color = attributes.color;
+                return varyings;
+            }
+        )");
+        const SkString common = SkStringPrintf(R"(
+            const float CHANNEL_MAX = %f;
+            const float TEXEL_CENTER = %f;
+            uniform shader atlas;
+            uniform shader table;
+            half3 coverage(const Varyings varyings) {
+                half3 atlasCoverage = atlas.eval(varyings.atlasPosition).rgb;
+                float3 rows = varyings.color.rgb * CHANNEL_MAX + TEXEL_CENTER;
+                return half3(table.eval(float2(atlasCoverage.r * CHANNEL_MAX + TEXEL_CENTER, rows.r)).r,
+                             table.eval(float2(atlasCoverage.g * CHANNEL_MAX + TEXEL_CENTER, rows.g)).r,
+                             table.eval(float2(atlasCoverage.b * CHANNEL_MAX + TEXEL_CENTER, rows.b)).r);
+            }
+        )", CHANNEL_MAX, TEXEL_CENTER);
+        constexpr std::array<const char *, 2> mains = {
+            R"(float2 main(const Varyings varyings, out half4 color) {
+                color = half4(1 - coverage(varyings), 1);
+                return varyings.atlasPosition;
+            })",
+            R"(float2 main(const Varyings varyings, out half4 color) {
+                color = half4(half3(varyings.color.rgb) * coverage(varyings), 0);   // alpha 0: kSrcOver adds
+                return varyings.atlasPosition;
+            })",
+        };
+        for (size_t passIndex = 0; passIndex < mains.size(); passIndex++) {
+            auto [specification, errorText] = SkMeshSpecification::Make(
+                    attributes, sizeof(LCDMeshVertex), varyings, vertexProgram,
+                    SkStringPrintf("%s%s", common.c_str(), mains[passIndex]),
+                    // the surfaces have no color space, which Skia takes as sRGB: no conversion
+                    SkColorSpace::MakeSRGB(), kPremul_SkAlphaType);
+            if (!specification) {
+                J2dRlsTraceLn(J2D_TRACE_ERROR, "SKTextPipe: the LCD mesh does not compile, LCD glyph batches end at a color change: %s",
+                              errorText.c_str());
+                (*specifications)[0] = nullptr;
+                break;
+            }
+            (*specifications)[passIndex] = std::move(specification);
+        }
+    }
+    return *specifications;
+}
+
+// Both LCD passes over one mesh of glyph sprites with their colors.
+
+// The index buffer of every LCD glyph mesh: the quads' two triangles in the order SKQuadBatch adds them, for the
+// most quads a mesh holds.
+const sk_sp<SkMesh::IndexBuffer> &lcdMeshIndices() {
+    static SKNeverDestroyed<sk_sp<SkMesh::IndexBuffer>> indices([] {
+        constexpr size_t quads = SKQuadBatch::MAX_VERTICES / SKQuadBatch::VERTICES_PER_QUAD;
+        std::vector<uint16_t> values;
+        values.reserve(quads * SKQuadBatch::INDICES_PER_QUAD);
+        for (size_t quad = 0; quad < quads; quad++) {
+            for (const uint16_t offset : SKQuadBatch::QUAD_INDICES) {
+                values.push_back(static_cast<uint16_t>(quad * SKQuadBatch::VERTICES_PER_QUAD + offset));
+            }
+        }
+        return SkMeshes::MakeIndexBuffer(values.data(), values.size() * sizeof(uint16_t));
+    }());
+    return *indices;
+}
+
+// Both LCD passes over one mesh of glyph sprites with their colors; `atlas` and `table` are the children of the
+// mesh programs (the pass shaders SKLCDTwoPass gives a batch that takes the color per vertex).
+void drawLCDMesh(SkCanvas *canvas, const sk_sp<SkShader> &atlas, const sk_sp<SkShader> &table,
+                 const SkSpan<const SkPoint> positions, const SkSpan<const SkPoint> atlasPositions,
+                 const SkSpan<const SkColor> colors, const SkSpan<const uint16_t> indices) {
+    const std::array<sk_sp<SkMeshSpecification>, 2> &specifications = lcdMeshSpecifications();
+    if (!atlas || !table || positions.empty() || atlasPositions.size() != positions.size()
+        || colors.size() != positions.size() || indices.size() != positions.size() / 2 * 3
+        || positions.size() > SKQuadBatch::MAX_VERTICES) {
+        return;
+    }
+    // the interleaved vertices, kept for the next mesh (MakeVertexBuffer copies them)
+    static SKNeverDestroyed<std::vector<LCDMeshVertex>> scratch;
+    std::vector<LCDMeshVertex> &vertices = *scratch;
+    vertices.resize(positions.size());
+    for (size_t index = 0; index < positions.size(); index++) {
+        const SkColor color = colors[index];
+        vertices[index] = LCDMeshVertex{
+            .position = positions[index], .atlasPosition = atlasPositions[index],
+            .color = {static_cast<uint8_t>(SkColorGetR(color)), static_cast<uint8_t>(SkColorGetG(color)),
+                      static_cast<uint8_t>(SkColorGetB(color)), static_cast<uint8_t>(SkColorGetA(color))}};
+    }
+    const SkRect bounds = SkRect::BoundsOrEmpty(positions);
+    const sk_sp<SkMesh::VertexBuffer> vertexBuffer =
+            SkMeshes::MakeVertexBuffer(vertices.data(), vertices.size() * sizeof(LCDMeshVertex));
+    SkMesh::ChildPtr children[2] = {SkMesh::ChildPtr(atlas), SkMesh::ChildPtr(table)};
+    static SKNeverDestroyed<sk_sp<SkBlender>> meshColor(SkBlender::Mode(SkBlendMode::kDst));
+    for (size_t passIndex = 0; passIndex < specifications.size(); passIndex++) {
+        auto [mesh, errorText] = SkMesh::MakeIndexed(specifications[passIndex], SkMesh::Mode::kTriangles, vertexBuffer,
+                                                     vertices.size(), 0, lcdMeshIndices(), indices.size(), 0, nullptr,
+                                                     SkSpan(children, 2), bounds);
+        if (!mesh.isValid()) {
+            static bool traced = false;   // once
+            if (!traced) {
+                traced = true;
+                J2dRlsTraceLn(J2D_TRACE_ERROR, "never: an LCD glyph mesh is invalid: %s", errorText.c_str());
+            }
+            return;
+        }
+        SkPaint paint(SkColors::kWhite);   // the blender keeps the mesh's color over it
+        paint.setBlendMode(passIndex == 0 ? SkBlendMode::kModulate : SkBlendMode::kSrcOver);
+        canvas->drawMesh(mesh, *meshColor, paint);
+    }
+}
+
 // The two passes of the LCD glyph batches: the
 // batch's paint keys the color, the key the contrast of the glyph list being drawn (setContrast).
 class SKLCDTwoPass final : public SKQuadBatchTwoPass {
 public:
     [[nodiscard]] sk_sp<SkShader> passShader(const SKQuadBatchPass pass, const sk_sp<SkShader> &atlas,
                                              const SkPaint &paint) const override {
+        if (colorPerVertex()) {   // the mesh programs' children, for drawPasses: the atlas, then the table
+            return pass == SKQuadBatchPass::First
+                   ? atlas
+                   : lcdTable(m_contrast)->makeShader(SkTileMode::kClamp, SkTileMode::kClamp,
+                                                      SkSamplingOptions(SkFilterMode::kNearest));
+        }
         return lcdPassShader(atlas, paint, m_contrast, pass);
     }
     // kModulate, then kSrcOver: the second shader's alpha is 0, an addition (above)
@@ -261,6 +419,15 @@ public:
         return pass == SKQuadBatchPass::Second ? SkBlendMode::kSrcOver : SkBlendMode::kModulate;
     }
     [[nodiscard]] int passKey() const override { return m_contrast; }
+    // Whenever the mesh compiled and the contrast's table is uploaded; else the passes' shaders take the color.
+    [[nodiscard]] bool colorPerVertex() const override {
+        return lcdMeshSpecifications()[0] != nullptr && lcdTable(m_contrast) != nullptr;
+    }
+    void drawPasses(SkCanvas *canvas, const sk_sp<SkShader> &first, const sk_sp<SkShader> &second,
+                    const SkSpan<const SkPoint> positions, const SkSpan<const SkPoint> atlasPositions,
+                    const SkSpan<const SkColor> colors, const SkSpan<const uint16_t> indices) const override {
+        drawLCDMesh(canvas, first, second, positions, atlasPositions, colors, indices);
+    }
 
     [[nodiscard]] jint contrast() const { return m_contrast; }
     void setContrast(const jint contrast) { m_contrast = contrast; }
@@ -485,7 +652,9 @@ void SKTextPipe::drawGlyphList(const jint numGlyphs, const jboolean usePositions
     // list merges into it (SKQuadBatch merges colors): another bucket the list begins afterward
     // would be drawn before it, in bucket order, under the earlier lists' glyphs it holds, so
     // the merged batch is drawn first then (one more draw per list that spans buckets right
-    // after a color change).
+    // after a color change). LCD lists after LCD lists need neither where the color
+    // travels per vertex: the glyph caches order overlapping glyphs of other colors across
+    // buckets per glyph (SKGlyphCache::drawOverlapped).
     SkPaint &lastPaint = gLastGlyphList->paint;
     jint &lastContrast = gLastGlyphList->contrast;
     std::optional<GlyphKind> &lastKind = gLastGlyphList->kind;
@@ -508,6 +677,10 @@ void SKTextPipe::drawGlyphList(const jint numGlyphs, const jboolean usePositions
             mergedBucket = -1;
         }
         const bool fromEarlierLists = separate || lastKind != kind;
+        // LCD batches that take the color per vertex keep the order of overlapping glyphs per glyph, across buckets
+        // too (SKGlyphCache::drawOverlapped): an LCD list after an LCD list of another color draws none of them
+        const bool lcdOrdered = kind == GlyphKind::LCD && lastKind == GlyphKind::LCD && passes != nullptr
+                                && passes->colorPerVertex();
         if (fromEarlierLists) {
             for (int other = 0; other < SK_GLYPH_BUCKETS; other++) {
                 if (other != bucket || kind != GlyphKind::Grayscale) {
@@ -515,7 +688,7 @@ void SKTextPipe::drawGlyphList(const jint numGlyphs, const jboolean usePositions
                         grayscaleCache->flush();
                     }
                 }
-                if (other != bucket || kind != GlyphKind::LCD) {
+                if (!lcdOrdered && (other != bucket || kind != GlyphKind::LCD)) {
                     if (SKGlyphCache *lcdCache = graphicsConfig->glyphCaches(true).caches[other].get()) {
                         lcdCache->flush();
                     }
@@ -525,7 +698,7 @@ void SKTextPipe::drawGlyphList(const jint numGlyphs, const jboolean usePositions
             lastKind = kind;
         }
         cache->begin(SKContext::current().canvas(), bucketPaint, passes);
-        if (fromEarlierLists && cache->pending()) {   // the earlier lists' sprites stayed: this list merged into them
+        if (fromEarlierLists && !lcdOrdered && cache->pending()) {   // the earlier lists' sprites stayed: this list merged into them
             mergedBucket = bucket;
             mergedKind = kind;
         }
