@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import sun.awt.HiDPIInfoProvider;
+import sun.awt.PeerEvent;
 import sun.java2d.SunGraphicsEnvironment;
 import sun.util.logging.PlatformLogger;
 import sun.util.logging.PlatformLogger.Level;
@@ -130,7 +131,7 @@ public class WLGraphicsEnvironment extends SunGraphicsEnvironment implements HiD
         updateAllPeers();
         updateTotalDisplayBounds();
         if (WLToolkit.isInitialized()) {
-            WLComponentPeer.performUnlocked(this::displayChanged);
+            WLToolkit.postEvent(new PeerEvent(this, this::displayChanged, 0));
         }
     }
 
