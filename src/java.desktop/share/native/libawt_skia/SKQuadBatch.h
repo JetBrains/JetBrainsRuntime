@@ -93,8 +93,12 @@ public:
     static constexpr size_t INDICES_PER_QUAD = 6;   // two triangles
     // A frame's worth of glyphs or tiles without a reallocation.
     static constexpr size_t RESERVED_QUADS = 1024;
-    // SkVertices indices are 16-bit: a mesh holds at most this many vertices.
-    static constexpr size_t MAX_VERTICES = 0xffff;
+    // The vertices of one mesh, well below the 16-bit indices' limit: every draw copies its mesh into a new
+    // SkVertices, which Graphite frees after recording it, and at the limit (about 1 MB with colors) the heap
+    // takes each copy fresh from the OS and returns it, page faults and zero-fill included (a third of a
+    // span-heavy frame). 8192 vertices are at most 190 KB, whatever the mesh carries, for one more draw
+    // (about 2 us) per 2048 quads.
+    static constexpr size_t MAX_VERTICES = 8192;
 
     SKQuadBatch() {
         m_base.positions.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
@@ -441,20 +445,29 @@ private:
         } else if (m_base.positions.size() + VERTICES_PER_QUAD > MAX_VERTICES) {
             drawPending();
         }
+        // Element by element: push() runs per span and per glyph, and the vectors' range and fill inserts are
+        // out-of-line calls around copies of a few bytes (a quarter of a span-heavy frame).
         const auto first = static_cast<uint16_t>(target->positions.size());
-        target->positions.insert(target->positions.end(), positions, positions + VERTICES_PER_QUAD);
+        for (size_t corner = 0; corner < VERTICES_PER_QUAD; corner++) {
+            target->positions.push_back(positions[corner]);
+        }
         if (texCoords != nullptr) {
-            target->texCoords.insert(target->texCoords.end(), texCoords, texCoords + VERTICES_PER_QUAD);
+            for (size_t corner = 0; corner < VERTICES_PER_QUAD; corner++) {
+                target->texCoords.push_back(texCoords[corner]);
+            }
         }
-        if (m_colorPerVertex) {
-            m_colors.insert(m_colors.end(), VERTICES_PER_QUAD, m_color);   // base only: colors are never merged under splitOnOverlap
+        if (m_colorPerVertex) {   // base only: colors are never merged under splitOnOverlap
+            for (size_t corner = 0; corner < VERTICES_PER_QUAD; corner++) {
+                m_colors.push_back(m_color);
+            }
         }
-        const std::array quad = {
-            first, static_cast<uint16_t>(first + 1), static_cast<uint16_t>(first + 2),
-            first, static_cast<uint16_t>(first + 2), static_cast<uint16_t>(first + 3)
-        };
-        target->indices.insert(target->indices.end(), quad.begin(), quad.end());
+        for (const uint16_t offset : QUAD_INDICES) {
+            target->indices.push_back(static_cast<uint16_t>(first + offset));
+        }
     }
+
+    // The two triangles of a quad, as offsets from its first vertex.
+    static constexpr std::array<uint16_t, INDICES_PER_QUAD> QUAD_INDICES = {0, 1, 2, 0, 2, 3};
 
     void draw(const Mesh &mesh, const bool withColors) const {
         // kModulate: with per-vertex colors the mesh paint is white, so the
