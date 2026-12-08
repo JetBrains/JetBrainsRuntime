@@ -51,7 +51,8 @@
 #include <cstddef>
 // ReSharper disable once CppUnusedIncludeDirective - memcpy is used here
 #include <cstring>
-#include <vector>
+#include <memory>
+#include <utility>
 
 using namespace skgpu::graphite;
 
@@ -286,14 +287,15 @@ namespace {
 // Graphite delivers the readback callback from checkAsyncWorkCompletion() in the
 // normal case, but a failed command buffer stays "unfinished" and the callback
 // then arrives from a later submit(). The request is therefore heap-allocated,
-// owned jointly by the caller and the callback, and holds its own pixel copy.
+// owned jointly by the caller and the callback, and keeps the read's result,
+// whose pixels the caller copies into the destination (a copy of its own would
+// allocate and fill a buffer of the rect's size for every readback).
 // Flusher thread only: Graphite runs the callback on the thread that calls it.
 struct SKReadbackRequest {
     int referenceCount = 2;   // the caller and the callback
-    std::vector<char> pixels;             // width * height * BYTES_PER_PIXEL, tightly packed
+    std::unique_ptr<const SkImage::AsyncReadResult> result;   // the pixels when the read succeeded
     int width = 0, height = 0;
     bool done = false;                    // callback ran (succeeded or failed)
-    bool succeeded = false;
 
     void release() {
         if (--referenceCount == 0) {
@@ -302,32 +304,21 @@ struct SKReadbackRequest {
     }
 };
 
-// ReSharper disable once CppPassValueParameterByConstReference - the signature is SkImage::ReadPixelsCallback's
 void readbackCallback(void *context, std::unique_ptr<const SkImage::AsyncReadResult> result) {
     auto *request = static_cast<SKReadbackRequest *>(context);
-    if (result) {
-        const auto *sourcePixels = static_cast<const char *>(result->data(0));
-        const size_t sourceRowBytes = result->rowBytes(0);
-        const size_t rowBytes = static_cast<size_t>(request->width) * BYTES_PER_PIXEL;
-        for (int row = 0; row < request->height; row++) {
-            memcpy(request->pixels.data() + static_cast<size_t>(row) * rowBytes, sourcePixels + row * sourceRowBytes,
-                   rowBytes);
-        }
-        request->succeeded = true;
-    }
+    request->result = std::move(result);
     request->done = true;
     request->release();
 }
 
-// Reads `rect` of `surface` back into a request's pixels (premultiplied BGRA, tightly packed): the context's
-// recording ends, the read is submitted and waited for. The request is the caller's to release; `done` says
-// whether the callback ran, `succeeded` whether it brought pixels (SKReadbackRequest: a failed command buffer
-// leaves `done` false until a later submit).
+// Reads `rect` of `surface` back into a request's result (premultiplied BGRA): the context's recording ends, the
+// read is submitted and waited for. The request is the caller's to release; `done` says whether the callback ran,
+// `result` whether it brought pixels (SKReadbackRequest: a failed command buffer leaves `done` false until a
+// later submit).
 SKReadbackRequest *readPixels(SKGraphicsConfig *graphicsConfig, const SkSurface *surface, const SkIRect &rect) {
     auto *request = new SKReadbackRequest();
     request->width = rect.width();
     request->height = rect.height();
-    request->pixels.resize(static_cast<size_t>(request->width) * request->height * BYTES_PER_PIXEL);
     const SkImageInfo info = SkImageInfo::Make(rect.width(), rect.height(), kBGRA_8888_SkColorType, kPremul_SkAlphaType);
     graphicsConfig->endRecording();
     graphicsConfig->context()->asyncRescaleAndReadPixels(surface, info, rect, SkImage::RescaleGamma::kSrc,
@@ -372,19 +363,25 @@ void SKBlitLoops::surfaceToSoftwareBlit(JNIEnv *env, const jint sx, const jint s
         SKReadbackRequest *request = readPixels(graphicsConfig, surface.get(), clipped);
         destination->GetRasInfo(env, destination, &rasterInfo);
         if (rasterInfo.rasBase != nullptr) {
-            if (request->done && request->succeeded) {
+            if (request->done && request->result) {
                 char *destBase = static_cast<char *>(rasterInfo.rasBase)
                                  + static_cast<ptrdiff_t>(rasterInfo.bounds.y1) * rasterInfo.scanStride
                                  + static_cast<ptrdiff_t>(rasterInfo.bounds.x1) * rasterInfo.pixelStride
                                  + static_cast<ptrdiff_t>(clipped.y() - sourceRect.y()) * rasterInfo.scanStride
                                  + static_cast<ptrdiff_t>(clipped.x() - sourceRect.x()) * rasterInfo.pixelStride;
-                // The premultiplied bytes as they are, or unpremultiplied for an IntArgb destination.
-                const bool unpremultiply = destinationFormat == sun_java2d_skia_SKSurfaceData_PF_INT_ARGB;
+                // The premultiplied bytes as they are, or unpremultiplied for an IntArgb destination and for an
+                // IntRgb one read from a translucent surface. An opaque surface presents its stored bytes, so an
+                // IntRgb destination takes them as they are (the alpha byte is not part of IntRgb).
+                const bool unpremultiply = destinationFormat == sun_java2d_skia_SKSurfaceData_PF_INT_ARGB
+                                           || (destinationFormat == sun_java2d_skia_SKSurfaceData_PF_INT_RGB
+                                               && !source->isOpaque);
+                const auto *sourcePixels = static_cast<const char *>(request->result->data(0));
+                const size_t sourceRowBytes = request->result->rowBytes(0);
                 const size_t rowBytes = static_cast<size_t>(request->width) * BYTES_PER_PIXEL;
                 for (int row = 0; row < request->height; row++) {
                     auto *destRow = reinterpret_cast<uint32_t *>(destBase + static_cast<ptrdiff_t>(row) * rasterInfo.scanStride);
-                    const auto *sourceRow = reinterpret_cast<const uint32_t *>(request->pixels.data()
-                                                                               + static_cast<size_t>(row) * rowBytes);
+                    const auto *sourceRow = reinterpret_cast<const uint32_t *>(sourcePixels
+                                                                               + static_cast<size_t>(row) * sourceRowBytes);
                     if (!unpremultiply) {
                         memcpy(destRow, sourceRow, rowBytes);
                         continue;
