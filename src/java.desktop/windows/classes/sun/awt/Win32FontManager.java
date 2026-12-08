@@ -39,7 +39,8 @@ import sun.font.*;
  * The Win32 implementation of {@link FontManager}.
  */
 public final class Win32FontManager extends SunFontManager {
-    private HashMap<String, String> windowsSystemVersion = null;
+    // Lower-case full name of each installed font -> its file name, as Windows reports them.
+    private HashMap<String, String> systemFontNameToFileName = null;
 
     private static final List<Font2D> additionalFallbackFonts;
     static {
@@ -179,23 +180,22 @@ public final class Win32FontManager extends SunFontManager {
     @Override
     protected void registerJREFonts() {
         if (versionCheckEnabled) {
-            windowsSystemVersion = new HashMap<>();
-            HashMap<String, String> fontToFileMap = new HashMap<>(100);
-            populateFontFileNameMap(fontToFileMap, new HashMap<>(), new HashMap<>(), Locale.ENGLISH);
-            for (String key : fontToFileMap.keySet()) {
-                // find maximum observable platform font's version
-                Optional<String> version = Stream.concat(Arrays.stream(getPlatformFontDirs(true)), Stream.of("")).
-                        map((path) -> (getTrueTypeVersion(path + File.separator + fontToFileMap.get(key)))).
-                        max(SunFontManager::fontVersionComparator);
-                windowsSystemVersion.put(key, version.isPresent() ? version.get() : "0");
-            }
+            systemFontNameToFileName = new HashMap<>(100);
+            populateFontFileNameMap(systemFontNameToFileName, new HashMap<>(), new HashMap<>(), Locale.ENGLISH);
         }
         super.registerJREFonts();
     }
 
     @Override
     protected String getSystemFontVersion(TrueTypeFont bundledFont) {
-        return windowsSystemVersion.getOrDefault(bundledFont.getFullName().toLowerCase(), "0");
+        String file = systemFontNameToFileName.get(bundledFont.getFullName().toLowerCase());
+        if (file == null) {
+            return "0";
+        }
+        // find maximum observable platform font's version
+        return Stream.concat(Arrays.stream(getPlatformFontDirs(true)), Stream.of("")).
+                map((path) -> (getTrueTypeVersion(path + File.separator + file))).
+                max(SunFontManager::fontVersionComparator).orElse("0");
     }
 
     @Override
