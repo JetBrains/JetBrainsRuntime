@@ -59,6 +59,14 @@
 // (SKTextPipe's LCD passes), given to SKQuadBatch::begin.
 enum class SKQuadBatchPass { First, Second };
 
+// A vertex of a batch whose passes take the color per vertex, as their mesh programs read it.
+struct SKMeshVertex {
+    SkPoint position;
+    SkPoint atlasPosition;
+    std::array<uint8_t, 4> color;   // R, G, B, A (kUByte4_unorm)
+};
+static_assert(sizeof(SKMeshVertex) == 20, "the mesh programs' stride");
+
 class SKQuadBatchTwoPass {
 public:
     // The shader of the pass over the atlas shader, for the batch's paint.
@@ -71,9 +79,9 @@ public:
     // batch then merges colors as a plain color batch does, and a color change does not draw it.
     [[nodiscard]] virtual bool colorPerVertex() const { return false; }
     // Both passes over one mesh whose vertices carry their color (colorPerVertex), with the shaders passShader
-    // gave for the batch's first and second pass.
-    virtual void drawPasses(SkCanvas *, const sk_sp<SkShader> &, const sk_sp<SkShader> &, SkSpan<const SkPoint>,
-                            SkSpan<const SkPoint>, SkSpan<const SkColor>, SkSpan<const uint16_t>) const {}
+    // gave for the batch's first and second pass; `bounds` holds the vertices' positions.
+    virtual void drawPasses(SkCanvas *, const sk_sp<SkShader> &, const sk_sp<SkShader> &, SkSpan<const SKMeshVertex>,
+                            const SkRect &, SkSpan<const uint16_t>) const {}
 
 protected:
     ~SKQuadBatchTwoPass() = default;
@@ -108,11 +116,22 @@ public:
     // span-heavy frame). 8192 vertices are at most 190 KB, whatever the mesh carries, for one more draw
     // (about 2 us) per 2048 quads.
     static constexpr size_t MAX_VERTICES = 8192;
+    // The indices of every mesh, for the most quads one holds: a mesh's quads are its vertices four by four, so
+    // its indices are the first INDICES_PER_QUAD per quad of these, and the quads add none of their own.
+    static constexpr std::array<uint16_t, MAX_VERTICES / VERTICES_PER_QUAD * INDICES_PER_QUAD> MESH_INDICES = [] {
+        std::array<uint16_t, MAX_VERTICES / VERTICES_PER_QUAD * INDICES_PER_QUAD> indices{};
+        for (size_t quad = 0; quad < MAX_VERTICES / VERTICES_PER_QUAD; quad++) {
+            for (size_t corner = 0; corner < INDICES_PER_QUAD; corner++) {
+                indices[quad * INDICES_PER_QUAD + corner] =
+                        static_cast<uint16_t>(quad * VERTICES_PER_QUAD + QUAD_INDICES[corner]);
+            }
+        }
+        return indices;
+    }();
 
     SKQuadBatch() {
         m_base.positions.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
         m_base.texCoords.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
-        m_base.indices.reserve(INDICES_PER_QUAD * RESERVED_QUADS);
         m_base.colors.reserve(VERTICES_PER_QUAD * RESERVED_QUADS);
     }
 
@@ -181,6 +200,7 @@ public:
         }
         m_color = newPaint.getColor();
         m_colorPerVertex = passColors;   // passes that take the color per vertex take it from the first quad on
+        m_meshVertices = passColors;
         m_atlasImage = atlas;
         m_twoPass = passes;
         m_twoPassKey = passKeyOf(passes);
@@ -225,7 +245,7 @@ public:
 
     [[nodiscard]] bool active() const { return m_canvas != nullptr; }
     // Begun and holding quads: flush() draws something.
-    [[nodiscard]] bool pending() const { return m_canvas != nullptr && !m_base.indices.empty(); }
+    [[nodiscard]] bool pending() const { return m_canvas != nullptr && m_base.vertexCount() > 0; }
 
     // Begun on this canvas, atlas and passes (begin() for another paint of them would draw the batch).
     [[nodiscard]] bool sameTarget(const SkCanvas *otherCanvas, const sk_sp<SkImage> &atlas,
@@ -381,19 +401,56 @@ private:
 
         std::vector<SkPoint> positions;
         std::vector<SkPoint> texCoords;
-        std::vector<uint16_t> indices;
         std::vector<SkColor> colors;   // per vertex, when the batch's colors travel per vertex
-        std::vector<SkRect> bounds;
-        std::vector<SkColor> boundsColors;   // the color of each tracked extent's quad
-        std::vector<uint16_t> buckets[BUCKET_COUNT];   // indices into `bounds` by grid cell
+        // Instead of the three above, where the passes take the color per vertex: the vertices as their mesh
+        // programs read them, and the bounds of their positions.
+        std::vector<SKMeshVertex> vertices;
+        SkRect vertexBounds = SkRect::MakeEmpty();
+        // A tracked extent and its quad's color, in every bucket of a cell it touches: a test scans a bucket's
+        // entries in order instead of looking each up.
+        struct Tracked {
+            SkRect rect;
+            SkColor color;
+        };
+        size_t trackedCount = 0;   // the extents tracked (each in one or more buckets)
+        std::vector<Tracked> buckets[BUCKET_COUNT];   // by grid cell
+
+        [[nodiscard]] size_t vertexCount() const { return positions.size() + vertices.size(); }
+
+        // A quad as the passes' mesh programs read it: written in place, so that the vertices need no
+        // interleaving when the mesh draws; the quad's corners extend the bounds.
+        void addMeshVertices(const SkPoint quadPositions[4], const SkPoint *quadAtlasPositions, const SkColor color) {
+            const std::array<uint8_t, 4> rgba = {static_cast<uint8_t>(SkColorGetR(color)),
+                                                 static_cast<uint8_t>(SkColorGetG(color)),
+                                                 static_cast<uint8_t>(SkColorGetB(color)),
+                                                 static_cast<uint8_t>(SkColorGetA(color))};
+            float left = quadPositions[0].fX, top = quadPositions[0].fY, right = left, bottom = top;
+            for (size_t corner = 0; corner < VERTICES_PER_QUAD; corner++) {
+                const SkPoint position = quadPositions[corner];
+                vertices.push_back(SKMeshVertex{
+                        .position = position,
+                        .atlasPosition = quadAtlasPositions != nullptr ? quadAtlasPositions[corner] : SkPoint{},
+                        .color = rgba});
+                left = std::min(left, position.fX);
+                top = std::min(top, position.fY);
+                right = std::max(right, position.fX);
+                bottom = std::max(bottom, position.fY);
+            }
+            if (vertices.size() == VERTICES_PER_QUAD) {
+                vertexBounds.setLTRB(left, top, right, bottom);
+            } else {
+                vertexBounds.setLTRB(std::min(vertexBounds.fLeft, left), std::min(vertexBounds.fTop, top),
+                                     std::max(vertexBounds.fRight, right), std::max(vertexBounds.fBottom, bottom));
+            }
+        }
 
         void clear() {
             positions.clear();
             texCoords.clear();
-            indices.clear();
             colors.clear();
-            bounds.clear();
-            boundsColors.clear();
+            vertices.clear();
+            vertexBounds.setEmpty();
+            trackedCount = 0;
             for (auto &bucket : buckets) {
                 bucket.clear();
             }
@@ -404,6 +461,7 @@ private:
         static int cellOf(const float coordinate) {
             return static_cast<int>(std::clamp(coordinate, MIN_COORDINATE, MAX_COORDINATE)) >> CELL_SHIFT;
         }
+        // Visits the buckets of the cells `rect` touches until `visit` returns false.
         template <typename Visitor> static void cells(const SkRect &rect, Visitor &&visit) {
             const int firstColumn = cellOf(floorf(rect.fLeft)), firstRow = cellOf(floorf(rect.fTop));
             const int lastColumn = std::min(cellOf(ceilf(rect.fRight) - 1), firstColumn + BUCKET_COUNT - 1);
@@ -411,24 +469,31 @@ private:
             for (int row = firstRow; row <= lastRow; row++) {
                 for (int column = firstColumn; column <= lastColumn; column++) {
                     const int hash = column * HASH_MULTIPLIER_X + row * HASH_MULTIPLIER_Y;
-                    visit(hash & BUCKET_MASK);
+                    if (!visit(hash & BUCKET_MASK)) {
+                        return;
+                    }
                 }
             }
         }
 
         void addBounds(const SkRect &rect, const SkColor color) {
-            const auto index = static_cast<uint16_t>(bounds.size());
-            bounds.push_back(rect);
-            boundsColors.push_back(color);
-            cells(rect, [&](const int bucket) { buckets[bucket].push_back(index); });
+            trackedCount++;
+            cells(rect, [&](const int bucket) {
+                buckets[bucket].push_back(Tracked{.rect = rect, .color = color});
+                return true;
+            });
         }
 
         [[nodiscard]] bool overlaps(const SkRect &rect) const {
             bool hit = false;
             cells(rect, [&](const int bucket) {
-                for (const uint16_t index : buckets[bucket]) {
-                    hit |= SkRect::Intersects(bounds[index], rect);
+                for (const Tracked &tracked : buckets[bucket]) {
+                    if (SkRect::Intersects(tracked.rect, rect)) {
+                        hit = true;
+                        return false;
+                    }
                 }
+                return true;
             });
             return hit;
         }
@@ -438,22 +503,23 @@ private:
         [[nodiscard]] Overlap overlap(const SkRect &rect, const SkColor color) const {
             auto result = Overlap::None;
             cells(rect, [&](const int bucket) {
-                for (const uint16_t index : buckets[bucket]) {
-                    if (SkRect::Intersects(bounds[index], rect)) {
-                        if (boundsColors[index] != color) {
-                            result = Overlap::OtherColor;
-                        } else if (result == Overlap::None) {
-                            result = Overlap::SameColor;
+                for (const Tracked &tracked : buckets[bucket]) {
+                    if (SkRect::Intersects(tracked.rect, rect)) {
+                        if (tracked.color != color) {
+                            result = Overlap::OtherColor;   // decides it: no other extent can change that
+                            return false;
                         }
+                        result = Overlap::SameColor;
                     }
                 }
+                return true;
             });
             return result;
         }
     };
 
     // Under splitOnOverlap the base layer is drawn once it holds this many
-    // quads: bounds the grid's occupancy, and the 16-bit bound indices.
+    // quads: bounds the grid's occupancy.
     static constexpr size_t MAX_OVERLAP_TESTED = 1024;
 
     void push(const SkPoint positions[4], const SkPoint *texCoords, const SkRect *extent = nullptr) {
@@ -475,7 +541,7 @@ private:
             if (!bounds.intersect(m_clipBounds)) {
                 bounds.setEmpty();
             }
-            if (m_base.bounds.size() >= MAX_OVERLAP_TESTED) {
+            if (m_base.trackedCount >= MAX_OVERLAP_TESTED) {
                 drawPending();
             }
             if (!bounds.isEmpty()) {
@@ -512,19 +578,24 @@ private:
                     }
                 }
                 target = layer(depth);
-                if (target->positions.size() + VERTICES_PER_QUAD > MAX_VERTICES) {
+                if (target->vertexCount() + VERTICES_PER_QUAD > MAX_VERTICES) {
                     drawPending();
                     target = &m_base;
                 }
                 target->addBounds(bounds, m_color);
                 m_tracked.join(bounds);
+            } else if (m_base.vertexCount() + VERTICES_PER_QUAD > MAX_VERTICES) {
+                drawPending();   // untracked quads count against the mesh's vertices too
+            }
+            if (m_meshVertices) {   // passes always split on overlap
+                target->addMeshVertices(positions, texCoords, m_color);
+                return;
             }
         } else if (m_base.positions.size() + VERTICES_PER_QUAD > MAX_VERTICES) {
             drawPending();
         }
         // Element by element: push() runs per span and per glyph, and the vectors' range and fill inserts are
         // out-of-line calls around copies of a few bytes (a quarter of a span-heavy frame).
-        const auto first = static_cast<uint16_t>(target->positions.size());
         for (size_t corner = 0; corner < VERTICES_PER_QUAD; corner++) {
             target->positions.push_back(positions[corner]);
         }
@@ -538,9 +609,11 @@ private:
                 target->colors.push_back(m_color);
             }
         }
-        for (const uint16_t offset : QUAD_INDICES) {
-            target->indices.push_back(static_cast<uint16_t>(first + offset));
-        }
+    }
+
+    // The indices of `mesh`'s quads (MESH_INDICES).
+    [[nodiscard]] static SkSpan<const uint16_t> indices(const Mesh &mesh) {
+        return {MESH_INDICES.data(), mesh.vertexCount() / VERTICES_PER_QUAD * INDICES_PER_QUAD};
     }
 
     void draw(const Mesh &mesh, const bool withColors) const {
@@ -549,9 +622,9 @@ private:
         // the paint color times the coverage); without an atlas the vertex
         // color is the source.
         SkASSERT(mesh.texCoords.empty() || mesh.texCoords.size() == mesh.positions.size());   // a batch is textured or not
-        if (withColors && m_twoPass != nullptr) {
-            m_twoPass->drawPasses(m_canvas, m_meshPaint.refShader(), m_secondPaint.refShader(), mesh.positions,
-                                  mesh.texCoords, mesh.colors, mesh.indices);
+        if (m_meshVertices) {
+            m_twoPass->drawPasses(m_canvas, m_meshPaint.refShader(), m_secondPaint.refShader(), mesh.vertices,
+                                  mesh.vertexBounds, indices(mesh));
             return;
         }
         const sk_sp<SkVertices> vertices = SkVertices::MakeCopy(SkVertices::kTriangles_VertexMode,
@@ -560,8 +633,8 @@ private:
                                                                 mesh.texCoords.empty() ? nullptr
                                                                                        : mesh.texCoords.data(),
                                                                 withColors ? mesh.colors.data() : nullptr,
-                                                                static_cast<int>(mesh.indices.size()),
-                                                                mesh.indices.data());
+                                                                static_cast<int>(indices(mesh).size()),
+                                                                indices(mesh).data());
         if (withColors) {
             SkPaint white = m_meshPaint;
             white.setColor(SK_ColorWHITE);
@@ -589,7 +662,7 @@ private:
     }
 
     void drawPending() {
-        if (m_canvas != nullptr && !m_base.indices.empty()) {
+        if (m_canvas != nullptr && m_base.vertexCount() > 0) {
             if (m_observer != nullptr) {
                 m_observer->beforeUpload();
                 m_observer->beforeDraw();
@@ -627,6 +700,7 @@ private:
     int m_twoPassKey = 0;
     bool m_colorPerVertex = false;     // a second color arrived, or passes that take it per vertex: the meshes' colors are filled
     bool m_splitOnOverlap = false;     // a runtime blender or two passes: overlapping quads do not share a draw
+    bool m_meshVertices = false;       // passes that take the color per vertex: the meshes hold SKMeshVertex
     SkColor m_color = SK_ColorWHITE;   // of the quads being added
     sk_sp<SkImage> m_atlasImage;
     Mesh m_base;                       // the quads of the batch, or its first layer

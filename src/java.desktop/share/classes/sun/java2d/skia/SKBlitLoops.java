@@ -55,6 +55,12 @@ import static sun.java2d.pipe.BufferedOpCodes.SURFACE_TO_SW_BLIT;
  */
 final class SKBlitLoops {
 
+    /**
+     * A Skia surface read back into an IntRgb raster: an opaque surface's stored bytes as they are presented (no
+     * unpremultiplication), a translucent one's colors unpremultiplied.
+     */
+    static final Blit SURFACE_TO_INT_RGB = new SKSurfaceToSoftwareBlit(SurfaceType.IntRgb, SKSurfaceData.PF_INT_RGB);
+
     static void register() {
         Blit blitIntArgbPreToSurface =
                 new SKSoftwareToSurfaceBlit(SurfaceType.IntArgbPre, SKSurfaceData.PF_INT_ARGB_PRE);
@@ -86,6 +92,7 @@ final class SKBlitLoops {
                 // surface->software
                 new SKSurfaceToSoftwareBlit(SurfaceType.IntArgb, SKSurfaceData.PF_INT_ARGB),
                 blitSurfaceToIntArgbPre,
+                SURFACE_TO_INT_RGB,
 
                 // software->surface
                 blitIntArgbPreToSurface,
@@ -119,14 +126,6 @@ final class SKBlitLoops {
                 new SKGeneralTransformBlit(transformBlitIntArgbPreToSurface),
         };
         GraphicsPrimitiveMgr.register(primitives);
-    }
-
-    /**
-     * A Skia surface read back into an IntRgb raster as the stored bytes are (premultiplied,
-     * which on an opaque surface is what is presented), for SKCompositePipe; not registered.
-     */
-    static Blit surfaceToIntRgb() {
-        return new SKSurfaceToSoftwareBlit(SurfaceType.IntRgb, SKSurfaceData.PF_INT_ARGB_PRE);
     }
 
     // Packed parameter layout (shared with the native interpreter via the generated header)
@@ -287,8 +286,11 @@ final class SKSurfaceToSoftwareBlit extends Blit {
     private synchronized void complexClipBlit(SurfaceData source, SurfaceData destination, Composite composite,
                                               Region clip, int sx, int sy, int dx, int dy, int width, int height) {
         SurfaceData previousCopy = cachedSource != null ? cachedSource.get() : null;
-        int imageType = pixelFormat == SKSurfaceData.PF_INT_ARGB_PRE ?
-                BufferedImage.TYPE_INT_ARGB_PRE : BufferedImage.TYPE_INT_ARGB;
+        int imageType = switch (pixelFormat) {
+            case SKSurfaceData.PF_INT_ARGB_PRE -> BufferedImage.TYPE_INT_ARGB_PRE;
+            case SKSurfaceData.PF_INT_RGB -> BufferedImage.TYPE_INT_RGB;
+            default -> BufferedImage.TYPE_INT_ARGB;
+        };
         source = convertFrom(this, source, sx, sy, width, height, previousCopy, imageType);
         Blit blit = Blit.getFromCache(source.getSurfaceType(), CompositeType.SrcNoEa, destination.getSurfaceType());
         blit.Blit(source, destination, composite, clip, 0, 0, dx, dy, width, height);
@@ -446,7 +448,7 @@ final class SKGeneralTransformBlit extends TransformBlit {
  */
 final class SKAnyCompositeBlit extends Blit {
     /** The opaque destination read back as IntRgb: the stored (premultiplied, opaque) bytes. */
-    private static final Blit READ_OPAQUE = SKBlitLoops.surfaceToIntRgb();
+    private static final Blit READ_OPAQUE = SKBlitLoops.SURFACE_TO_INT_RGB;
     /** The IntRgb buffer written back. */
     private static final Blit WRITE_OPAQUE = new SKSoftwareToSurfaceBlit(SurfaceType.IntRgb, SKSurfaceData.PF_INT_RGB);
 

@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 // ReSharper disable once CppUnusedIncludeDirective - memcpy is used here
 #include <cstring>
 
@@ -120,7 +121,7 @@ jlong SKGlyphCache::counter(const SKGlyphCacheCounter counter) {
 }
 
 size_t SKGlyphCache::cellIndex(const CacheCellInfo *cell) const {
-    return static_cast<size_t>(cell->y / m_cellSize) * m_cellsPerRow + static_cast<size_t>(cell->x / m_cellSize);
+    return static_cast<size_t>(cell->y >> m_cellShift) * m_cellsPerRow + static_cast<size_t>(cell->x >> m_cellShift);
 }
 
 // Called by AccelGlyphCache_AddGlyph right before it overwrites an occupied
@@ -139,7 +140,8 @@ void SKGlyphCache::flushForEviction() {
 
 std::unique_ptr<SKGlyphCache> SKGlyphCache::make(SKRecordingOwner *recordingOwner, const SKGlyphCacheSet *siblings,
                                                  const bool lcd, const jint cellSize, jint side) {
-    if (recordingOwner == nullptr || recordingOwner->recorder() == nullptr || cellSize <= 0 || side < cellSize) {
+    if (recordingOwner == nullptr || recordingOwner->recorder() == nullptr || cellSize <= 0
+        || !std::has_single_bit(static_cast<unsigned>(cellSize)) || side < cellSize) {
         return nullptr;
     }
     side -= side % cellSize;
@@ -156,6 +158,7 @@ std::unique_ptr<SKGlyphCache> SKGlyphCache::make(SKRecordingOwner *recordingOwne
     cache->m_siblings = siblings;
     cache->m_lcd = lcd;
     cache->m_cellSize = cellSize;
+    cache->m_cellShift = std::countr_zero(static_cast<unsigned>(cellSize));
     cache->m_atlasSide = side;
     cache->m_cellsPerRow = side / cellSize;
     const size_t cellCount = static_cast<size_t>(cache->m_cellsPerRow) * cache->m_cellsPerRow;
@@ -185,6 +188,8 @@ std::unique_ptr<SKGlyphCache> SKGlyphCache::make(SKRecordingOwner *recordingOwne
 // Runs whenever a batch holding quads draws, from whichever path: the batch draw statistic counts here.
 void SKGlyphCache::beforeUpload() {
     count(SK_GLYPH_BATCH_DRAWS);
+    count(SK_GLYPHS_CACHED, m_batchGlyphs);
+    m_batchGlyphs = 0;
     uploadDirtyRows();
 }
 
@@ -312,7 +317,7 @@ bool SKGlyphCache::draw(GlyphInfo *glyph, const jint subimage, const jboolean rg
         stageGlyph(glyph, cell, subimage, rgbOrder);
         count(SK_CELLS_STAGED);
     }
-    count(SK_GLYPHS_CACHED);
+    m_batchGlyphs++;
     cell->timesRendered++;
     const size_t index = cellIndex(cell);
     m_lastUsed[index] = m_recordingOwner->recordingGeneration();
