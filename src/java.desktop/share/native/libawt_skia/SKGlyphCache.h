@@ -67,7 +67,7 @@ constexpr jint SK_GLYPH_BGR_ORDER_KEY = 1 << 30;
 constexpr int SK_RGBA_BYTES_PER_PIXEL = 4;
 
 // The caches' work so far, for diagnostics and tests (SKEnvironment.glyphCacheCounters):
-// glyphs drawn from a cell, cells staged (first draw of a glyph image), cells evicted
+// glyphs drawn from a cell (counted as their batch draws), cells staged (first draw of a glyph image), cells evicted
 // (a staged glyph replaced a cached one), atlas row uploads, glyphs drawn uncached by
 // the backend (did not fit a cell, or no cell free), batch draws (a batch holding quads drawn: two
 // passes count once). Written by the flusher, read anywhere. (An unscoped enum: the values index
@@ -85,9 +85,9 @@ enum SKGlyphCacheCounter { SK_GLYPHS_CACHED = 0, SK_CELLS_STAGED, SK_CELLS_EVICT
 class SKGlyphCache : SKQuadBatchObserver {
 public:
     // recordingOwner: the context the cache belongs to; siblings: the caches of the other buckets of the kind
-    // (two-pass batches overlapping one of theirs draw theirs first); cellSize: the bucket's cell; side: the
-    // atlas texture's side in texels (a multiple of cellSize). Null if the atlas, its image, its shadow or the
-    // cell table cannot be made.
+    // (two-pass batches overlapping one of theirs draw theirs first); cellSize: the bucket's cell, a power of two;
+    // side: the atlas texture's side in texels (a multiple of cellSize). Null if the atlas, its image, its shadow or
+    // the cell table cannot be made.
     [[nodiscard]] static std::unique_ptr<SKGlyphCache> make(SKRecordingOwner *recordingOwner, const SKGlyphCacheSet *siblings,
                                                           bool lcd, jint cellSize, jint side);
     virtual ~SKGlyphCache();
@@ -161,6 +161,7 @@ private:
     const SKGlyphCacheSet *m_siblings = nullptr;   // the set this cache is one of
     bool m_lcd = false;
     jint m_cellSize = 0;       // the bucket's cell size (make sets the geometry)
+    int m_cellShift = 0;       // log2(m_cellSize): the bucket cells are powers of two
     jint m_atlasSide = 0;      // the atlas texture's side
     jint m_cellsPerRow = 0;    // m_atlasSide / m_cellSize
     GlyphCacheInfo *m_cellTable = nullptr;   // the shared AccelGlyphCache's cells
@@ -168,6 +169,9 @@ private:
     sk_sp<SkImage> m_atlasImage;
 
     std::unique_ptr<SKQuadBatch> m_spriteBatch;   // the open batch (two passes: of the current color)
+    // The batch's glyphs, counted into SK_GLYPHS_CACHED when it draws: an atomic increment per glyph was a
+    // noticeable part of drawing one.
+    jlong m_batchGlyphs = 0;
     // The glyph list being drawn: a flush inside the list (an uncached glyph,
     // or an eviction with no cell free of this recording) closes the batch,
     // draw reopens it.
