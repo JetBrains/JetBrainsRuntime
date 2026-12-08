@@ -124,6 +124,9 @@ public final class RenderPerfTest {
 
     private static String GC_MODE = GC_MODE_DEF;
 
+    // the target of every test: opaque like Swing's back buffer, or translucent (-translucent; onscreen: a non-opaque window)
+    private static int TARGET_TRANSPARENCY = Transparency.OPAQUE;
+
     // System properties:
     private final static boolean CALIBRATION = "true".equalsIgnoreCase(System.getProperty("CALIBRATION", "false"));
     private final static boolean REPORT_OVERALL_FPS = "true".equalsIgnoreCase(System.getProperty("REPORT_OVERALL_FPS", "false"));
@@ -236,6 +239,13 @@ public final class RenderPerfTest {
             } else {
                 g2d.setPaintMode();
             }
+        }
+    }
+
+    final static class ConfigurableSrcMode implements Configurable {
+        @Override
+        public void configure(final Graphics2D g2d, final boolean enabled) {
+            g2d.setComposite(enabled ? AlphaComposite.Src : AlphaComposite.SrcOver);
         }
     }
 
@@ -909,6 +919,15 @@ public final class RenderPerfTest {
             if (frame == null) {
                 frame = new JFrame(gc);
                 frame.setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
+                if (isTranslucentFrame()) {
+                    if (!gc.getDevice().isWindowTranslucencySupported(
+                            GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT)) {
+                        throw new IllegalStateException("Per-pixel translucent windows are not supported on " + gc);
+                    }
+                    frame.setUndecorated(true);
+                    // fully transparent window background; the tests paint their own opaque background:
+                    frame.setBackground(new Color(0, 0, 0, 0));
+                }
                 frame.addComponentListener(new ComponentAdapter() {
                     @Override
                     public void componentShown(ComponentEvent e) {
@@ -938,8 +957,10 @@ public final class RenderPerfTest {
                     if (frameId != -1) {
                         final int off = (frameId - 1) * 100;
                         final Rectangle gcBounds = gc.getBounds();
-                        final int xoff = gcBounds.x + off;
-                        final int yoff = gcBounds.y + off;
+                        // an undecorated window is not moved off the menu bar or taskbar: keep the marker visible
+                        final Insets screenInsets = isTranslucentFrame() ? TOOLKIT.getScreenInsets(gc) : new Insets(0, 0, 0, 0);
+                        final int xoff = gcBounds.x + screenInsets.left + off;
+                        final int yoff = gcBounds.y + screenInsets.top + off;
 
                         if ((xoff != 0) || (yoff != 0)) {
                             frame.setLocation(xoff, yoff);
@@ -949,6 +970,11 @@ public final class RenderPerfTest {
                     frame.setVisible(true);
                 }
             }
+        }
+
+        // onscreen, the window is the target: a translucent target is a non-opaque window
+        private static boolean isTranslucentFrame() {
+            return (TARGET_TRANSPARENCY != Transparency.OPAQUE) && EXEC_MODE_ROBOT.equals(EXEC_MODE);
         }
 
         void waitFrameShown() throws Exception {
@@ -1637,8 +1663,6 @@ public final class RenderPerfTest {
     }
 
     private final static class ImageProvider {
-        private final static int TRANSPARENCY = Transparency.TRANSLUCENT;
-
         private final boolean useVolatile;
         private Image image = null;
 
@@ -1647,8 +1671,8 @@ public final class RenderPerfTest {
         }
 
         void create(GraphicsConfiguration gc, int width, int height) {
-            this.image = (useVolatile) ? gc.createCompatibleVolatileImage(width, height, TRANSPARENCY)
-                    : gc.createCompatibleImage(width, height, TRANSPARENCY);
+            this.image = (useVolatile) ? gc.createCompatibleVolatileImage(width, height, TARGET_TRANSPARENCY)
+                    : gc.createCompatibleImage(width, height, TARGET_TRANSPARENCY);
         }
 
         public void reset() {
@@ -1716,6 +1740,7 @@ public final class RenderPerfTest {
     private final static Configurable TextLCD = new ConfigurableTextLCD();
     private final static Configurable XORMode = new ConfigurableXORMode();
     private final static Configurable XORModeLCDText = new ConfigurableXORModeTextLCD();
+    private final static Configurable SrcMode = new ConfigurableSrcMode();
 
     RenderPerfTest(final GraphicsConfiguration gc) {
         fh = new FrameHandler(gc);
@@ -1938,6 +1963,11 @@ public final class RenderPerfTest {
         createPerfMeter(testName).exec(createPR(textRenderer).configure(XORModeLCDText));
     }
 
+    // Src composite:
+    public void testFlatBox_Src() throws Exception {
+        createPerfMeter(testName).exec(createPR(flatBoxRenderer).configure(SrcMode));
+    }
+
     // Mixed/Batched mode:
     public void testTextWiredQuadBat() throws Exception {
         createPerfMeter(testName).exec(createPR(textWiredQuadBatchedRenderer));
@@ -2007,6 +2037,8 @@ public final class RenderPerfTest {
         System.out.println("#");
         System.out.println("# -e=<mode>                  : set the execution mode (default: " + EXEC_MODE_DEFAULT
                                 + ") among " + EXEC_MODES);
+        System.out.println("# -translucent              : draw into a translucent target (onscreen: a non-opaque window)");
+        System.out.println("#                             instead of an opaque one");
         System.out.println("#");
         System.out.println("# -f                        : use FPS unit (default)");
         System.out.println("# -t                        : use TIME(ms) unit");
@@ -2105,6 +2137,8 @@ public final class RenderPerfTest {
                         case "t":
                             if (arg.length() == 2) {
                                 USE_FPS = false;
+                            } else if ("-translucent".equalsIgnoreCase(arg)) {
+                                TARGET_TRANSPARENCY = Transparency.TRANSLUCENT;
                             } else {
                                 if ((arg.length() > 6) && "text=".equalsIgnoreCase(arg.substring(1, 6))) {
                                     TEXT_STR = arg.substring(6);
@@ -2173,6 +2207,8 @@ public final class RenderPerfTest {
             System.out.print("##############################################################\n");
             System.out.printf("# AWT Toolkit:                %s \n", TOOLKIT.getClass().getSimpleName());
             System.out.printf("# Execution mode:             %s\n", EXEC_MODE);
+            System.out.printf("# Target:                     %s\n",
+                    (TARGET_TRANSPARENCY == Transparency.OPAQUE) ? "opaque" : "translucent");
             System.out.printf("# GraphicsConfiguration mode: %s\n", GC_MODE);
             System.out.print("##############################################################\n");
             System.out.printf("# Repeats:                    %d\n", REPEATS);
