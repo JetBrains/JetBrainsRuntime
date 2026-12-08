@@ -1316,10 +1316,20 @@ public class TrueTypeFont extends FileFont {
         return directoryCount;
     }
 
+    private static final int MAX_PREFETCH_SIZE = 512 * 1024;
+
     protected synchronized FontScaler getScaler() {
         if (scaler == null) {
-            scaler = FontScaler.getScaler(this, fontIndex,
-                supportsCJK, fileSize);
+            if (fileSize <= MAX_PREFETCH_SIZE) {
+                /* The scaler and the layout engine read the file on demand,
+                 * about 1K at a time. When the file is not in the OS cache,
+                 * each of these reads waits for the disk on the calling
+                 * thread, which is often the EDT. Read the whole file in one
+                 * request: the later reads then come from the OS cache.
+                 */
+                readBlock(ByteBuffer.allocateDirect(fileSize), 0, fileSize);
+            }
+            scaler = FontScaler.getScaler(this, fontIndex, supportsCJK, fileSize);
         }
         return scaler;
     }
