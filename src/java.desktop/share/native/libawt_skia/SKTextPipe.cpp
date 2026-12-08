@@ -259,13 +259,6 @@ sk_sp<SkShader> lcdPassShader(const sk_sp<SkShader> &coverage, const SkPaint &pa
 // draws (a frame of syntax-colored text was a mesh per token). The mesh's fragment program samples the atlas
 // and the table itself, and its color is the result: the blender takes the destination of its blend (the
 // mesh's color) over the paint's white. Either pass may be null where the specification does not compile.
-struct LCDMeshVertex {
-    SkPoint position;
-    SkPoint atlasPosition;
-    std::array<uint8_t, 4> color;   // the text color's R, G, B, A (kUByte4_unorm)
-};
-static_assert(sizeof(LCDMeshVertex) == 20, "the specification's stride");
-
 const std::array<sk_sp<SkMeshSpecification>, 2> &lcdMeshSpecifications() {
     static SKNeverDestroyed<std::array<sk_sp<SkMeshSpecification>, 2>> specifications;
     static bool made = false;
@@ -273,12 +266,13 @@ const std::array<sk_sp<SkMeshSpecification>, 2> &lcdMeshSpecifications() {
         made = true;
         using Attribute = SkMeshSpecification::Attribute;
         using Varying = SkMeshSpecification::Varying;
+        // The position and the atlas position as one attribute: Graphite copies the attributes of every triangle
+        // corner one by one (MeshRenderStep::writeVertices), and each copy costs more than its bytes.
+        static_assert(offsetof(SKMeshVertex, atlasPosition) == offsetof(SKMeshVertex, position) + sizeof(SkPoint));
         const std::array attributes = {
-            Attribute{.type = Attribute::Type::kFloat2, .offset = offsetof(LCDMeshVertex, position),
-                      .name = SkString("position")},
-            Attribute{.type = Attribute::Type::kFloat2, .offset = offsetof(LCDMeshVertex, atlasPosition),
-                      .name = SkString("atlasPosition")},
-            Attribute{.type = Attribute::Type::kUByte4_unorm, .offset = offsetof(LCDMeshVertex, color),
+            Attribute{.type = Attribute::Type::kFloat4, .offset = offsetof(SKMeshVertex, position),
+                      .name = SkString("positions")},
+            Attribute{.type = Attribute::Type::kUByte4_unorm, .offset = offsetof(SKMeshVertex, color),
                       .name = SkString("color")},
         };
         // float, not half: the color picks the table's rows (an 8-bit index each)
@@ -289,8 +283,8 @@ const std::array<sk_sp<SkMeshSpecification>, 2> &lcdMeshSpecifications() {
         const SkString vertexProgram(R"(
             Varyings main(const Attributes attributes) {
                 Varyings varyings;
-                varyings.position = attributes.position;
-                varyings.atlasPosition = attributes.atlasPosition;
+                varyings.position = attributes.positions.xy;
+                varyings.atlasPosition = attributes.positions.zw;
                 varyings.color = attributes.color;
                 return varyings;
             }
@@ -320,7 +314,7 @@ const std::array<sk_sp<SkMeshSpecification>, 2> &lcdMeshSpecifications() {
         };
         for (size_t passIndex = 0; passIndex < mains.size(); passIndex++) {
             auto [specification, errorText] = SkMeshSpecification::Make(
-                    attributes, sizeof(LCDMeshVertex), varyings, vertexProgram,
+                    attributes, sizeof(SKMeshVertex), varyings, vertexProgram,
                     SkStringPrintf("%s%s", common.c_str(), mains[passIndex]),
                     // the surfaces have no color space, which Skia takes as sRGB: no conversion
                     SkColorSpace::MakeSRGB(), kPremul_SkAlphaType);
@@ -338,48 +332,25 @@ const std::array<sk_sp<SkMeshSpecification>, 2> &lcdMeshSpecifications() {
 
 // Both LCD passes over one mesh of glyph sprites with their colors.
 
-// The index buffer of every LCD glyph mesh: the quads' two triangles in the order SKQuadBatch adds them, for the
-// most quads a mesh holds.
+// The index buffer of every LCD glyph mesh: SKQuadBatch::MESH_INDICES, the most a mesh holds.
 const sk_sp<SkMesh::IndexBuffer> &lcdMeshIndices() {
-    static SKNeverDestroyed<sk_sp<SkMesh::IndexBuffer>> indices([] {
-        constexpr size_t quads = SKQuadBatch::MAX_VERTICES / SKQuadBatch::VERTICES_PER_QUAD;
-        std::vector<uint16_t> values;
-        values.reserve(quads * SKQuadBatch::INDICES_PER_QUAD);
-        for (size_t quad = 0; quad < quads; quad++) {
-            for (const uint16_t offset : SKQuadBatch::QUAD_INDICES) {
-                values.push_back(static_cast<uint16_t>(quad * SKQuadBatch::VERTICES_PER_QUAD + offset));
-            }
-        }
-        return SkMeshes::MakeIndexBuffer(values.data(), values.size() * sizeof(uint16_t));
-    }());
+    static SKNeverDestroyed<sk_sp<SkMesh::IndexBuffer>> indices(
+            SkMeshes::MakeIndexBuffer(SKQuadBatch::MESH_INDICES.data(), sizeof(SKQuadBatch::MESH_INDICES)));
     return *indices;
 }
 
 // Both LCD passes over one mesh of glyph sprites with their colors; `atlas` and `table` are the children of the
 // mesh programs (the pass shaders SKLCDTwoPass gives a batch that takes the color per vertex).
 void drawLCDMesh(SkCanvas *canvas, const sk_sp<SkShader> &atlas, const sk_sp<SkShader> &table,
-                 const SkSpan<const SkPoint> positions, const SkSpan<const SkPoint> atlasPositions,
-                 const SkSpan<const SkColor> colors, const SkSpan<const uint16_t> indices) {
+                 const SkSpan<const SKMeshVertex> vertices, const SkRect &bounds,
+                 const SkSpan<const uint16_t> indices) {
     const std::array<sk_sp<SkMeshSpecification>, 2> &specifications = lcdMeshSpecifications();
-    if (!atlas || !table || positions.empty() || atlasPositions.size() != positions.size()
-        || colors.size() != positions.size() || indices.size() != positions.size() / 2 * 3
-        || positions.size() > SKQuadBatch::MAX_VERTICES) {
+    if (!atlas || !table || vertices.empty() || indices.size() != vertices.size() / 2 * 3
+        || vertices.size() > SKQuadBatch::MAX_VERTICES) {
         return;
     }
-    // the interleaved vertices, kept for the next mesh (MakeVertexBuffer copies them)
-    static SKNeverDestroyed<std::vector<LCDMeshVertex>> scratch;
-    std::vector<LCDMeshVertex> &vertices = *scratch;
-    vertices.resize(positions.size());
-    for (size_t index = 0; index < positions.size(); index++) {
-        const SkColor color = colors[index];
-        vertices[index] = LCDMeshVertex{
-            .position = positions[index], .atlasPosition = atlasPositions[index],
-            .color = {static_cast<uint8_t>(SkColorGetR(color)), static_cast<uint8_t>(SkColorGetG(color)),
-                      static_cast<uint8_t>(SkColorGetB(color)), static_cast<uint8_t>(SkColorGetA(color))}};
-    }
-    const SkRect bounds = SkRect::BoundsOrEmpty(positions);
     const sk_sp<SkMesh::VertexBuffer> vertexBuffer =
-            SkMeshes::MakeVertexBuffer(vertices.data(), vertices.size() * sizeof(LCDMeshVertex));
+            SkMeshes::MakeVertexBuffer(vertices.data(), vertices.size() * sizeof(SKMeshVertex));
     SkMesh::ChildPtr children[2] = {SkMesh::ChildPtr(atlas), SkMesh::ChildPtr(table)};
     static SKNeverDestroyed<sk_sp<SkBlender>> meshColor(SkBlender::Mode(SkBlendMode::kDst));
     for (size_t passIndex = 0; passIndex < specifications.size(); passIndex++) {
@@ -424,9 +395,9 @@ public:
         return lcdMeshSpecifications()[0] != nullptr && lcdTable(m_contrast) != nullptr;
     }
     void drawPasses(SkCanvas *canvas, const sk_sp<SkShader> &first, const sk_sp<SkShader> &second,
-                    const SkSpan<const SkPoint> positions, const SkSpan<const SkPoint> atlasPositions,
-                    const SkSpan<const SkColor> colors, const SkSpan<const uint16_t> indices) const override {
-        drawLCDMesh(canvas, first, second, positions, atlasPositions, colors, indices);
+                    const SkSpan<const SKMeshVertex> vertices, const SkRect &bounds,
+                    const SkSpan<const uint16_t> indices) const override {
+        drawLCDMesh(canvas, first, second, vertices, bounds, indices);
     }
 
     [[nodiscard]] jint contrast() const { return m_contrast; }

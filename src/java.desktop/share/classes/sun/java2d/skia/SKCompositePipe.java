@@ -84,7 +84,7 @@ final class SKCompositePipe implements CompositePipe {
     private static final PixelToShapeConverter xorPaintViaShape = new PixelToShapeConverter(xorPaintShape);
 
     /** The surface to an opaque buffer: the stored bytes, as they are presented (no unpremultiplication). */
-    private static final Blit surfaceToIntRgb = SKBlitLoops.surfaceToIntRgb();
+    private static final Blit surfaceToIntRgb = SKBlitLoops.SURFACE_TO_INT_RGB;
 
     private static PixelToParallelogramConverter aaConverter(AAShapePipe pipe) {
         return new PixelToParallelogramConverter(pipe, pipe,
