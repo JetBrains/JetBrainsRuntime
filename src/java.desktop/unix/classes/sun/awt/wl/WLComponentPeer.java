@@ -112,6 +112,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     private boolean paintPending = false; // protected by stateLock
     private boolean isLayouting = false; // protected by stateLock
     protected boolean visible = false;
+    private volatile boolean wlSurfaceExistsAndVisible = false;
 
     private boolean isActive = false;  // protected by stateLock
     private boolean isFullscreen = false;  // protected by stateLock
@@ -229,12 +230,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     }
 
     boolean isVisible() {
-        WLToolkit.awtLock();
-        try {
-            return wlSurface != null && visible;
-        } finally {
-            WLToolkit.awtUnlock();
-        }
+        return wlSurfaceExistsAndVisible;
     }
 
     boolean isActive() {
@@ -424,6 +420,9 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             if (this.visible == v) return;
 
             this.visible = v;
+            if (!v) {
+                wlSurfaceExistsAndVisible = false;
+            }
             ++nativeGeneration;
         }
         if (v) {
@@ -487,6 +486,7 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
                 if (!isWlPopup && target.getParent() != null) activate();
 
                 ((WLToolkit) Toolkit.getDefaultToolkit()).flush();
+                wlSurfaceExistsAndVisible = true;
             });
             configureWLSurface();
             // Now wait for the sequence of configure events and the window
