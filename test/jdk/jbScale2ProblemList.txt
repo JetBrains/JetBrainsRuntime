@@ -160,3 +160,4 @@ jb/javax/swing/Popup/WLPopupResize.java nobug generic-all
 jb/javax/swing/Popup/WLPopupVisibility.java nobug generic-all
 sun/java2d/SunGraphics2D/DrawImageBilinear.java nobug generic-all
 sun/java2d/pipe/InterpolationQualityTest.java nobug generic-all
+sun/java2d/X11SurfaceData/SharedMemoryPixmapsTest/SharedMemoryPixmapsTest.sh JBR-10928 macosx-aarch64
