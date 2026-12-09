@@ -25,7 +25,7 @@ can be found on the [releases page](https://github.com/JetBrains/JetBrainsRuntim
 
 | IDE Version | Latest JBR                                                                                                  | Date Released |
 |-------------|-------------------------------------------------------------------------------------------------------------|---------------|
-| 2026.3      | [25.0.5.1-b635.102](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-25.0.5.1b635.102)| 22-Nov-2026   |
+| 2026.3      | [25.0.5.1-b635.117](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-25.0.5.1b635.117)| 07-Dec-2026   |
 | 2026.2      | [25.0.5.1-b508.47](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-25.0.5.1b508.47) | 27-Nov-2026   |
 | 2026.1      | [25.0.3-b329.124](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-25.0.3b329.124)    | 15-May-2026   |
 
