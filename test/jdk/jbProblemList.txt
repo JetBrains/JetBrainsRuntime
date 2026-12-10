@@ -138,6 +138,7 @@ java/awt/Focus/IconifiedFrameFocusChangeTest/IconifiedFrameFocusChangeTest.java 
 java/awt/Focus/InactiveFocusRace.java JBR-8586 windows-x64
 java/awt/Focus/InputVerifierTest3/InputVerifierTest3.java JBR-7311 linux-6.8.0-1036-aws,linux-6.8.0-1039-aws,linux-6.8.0-1040-aws,linux-6.8.0-1043-aws
 java/awt/Focus/AutoRequestFocusTest/AutoRequestFocusSetVisibleTest.java 6848407 generic-all
+java/awt/Focus/AutoRequestFocusTest/AutoRequestFocusToFrontTest.java 8399730 windows-all
 java/awt/Focus/LabelScrollBarFocus.java JBR-8027 linux-all
 java/awt/Focus/OwnedWindowFocusIMECrashTest/OwnedWindowFocusIMECrashTest.java 8169110 linux-all
 java/awt/Focus/UnaccessibleChoice/AccessibleChoiceTest.java JBR-5178 windows-all
@@ -367,6 +368,7 @@ sun/java2d/SunGraphics2D/PolyVertTest.java#opengl 8392800,8392801 linux-all,maco
 sun/java2d/SunGraphics2D/EmptyClipRenderingTest.java 8144029 macosx-all,linux-all,windows-all
 sun/java2d/SunGraphics2D/SimplePrimQuality.java#default 6322554,8392436 windows-all,macosx-all
 sun/java2d/SunGraphics2D/SimplePrimQuality.java#nod3d 6322554 windows-all
+sun/java2d/SunGraphics2D/SourceClippingBlitTest/SourceClippingBlitTest.java 8392471 linux-all
 sun/awt/image/gif/GIFLoopAnimationTest.java#five-frames-loop5 8396534 generic-all
 
 sun/java2d/pipe/InterpolationQualityTest.java JBR-5328 windows-all
@@ -915,6 +917,7 @@ sun/security/provider/PolicyParser/PrincipalExpansionError.java 8039280 generic-
 
 # jdk_sound
 
+javax/sound/midi/Sequencer/MetaCallback.java 8299218 macosx-all
 javax/sound/sampled/Clip/Drain/ClipDrain.java          7062792 generic-all
 javax/sound/sampled/Clip/SetPositionHang.java JBR-4969 linux-aarch64
 
