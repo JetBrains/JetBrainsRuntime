@@ -71,7 +71,8 @@ void main(String[] args) throws Exception {
     output.errorTo(System.out);
     output.shouldHaveExitValue(0);
     output.shouldContain("rendered on ");
-    output.shouldNotContain("Exception");
+    // not a bare "Exception": fastdebug builds print debug lines that contain the word (macOS AppKit's logJNIException)
+    output.shouldNotContain("Exception in thread");
     output.shouldNotMatch("(?m)^\\s+at ");
 }
 
