@@ -30,6 +30,7 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import javax.swing.JFrame;
@@ -61,7 +62,10 @@ import sun.java2d.skia.SKEnvironment;
  *   it waits, the screen must still show the frame's previous content: a present at that flush
  *   would show the green. The wait stays below the flusher's timeout (100 ms after that flush),
  *   whose flush presents every window drawn into, a paint in progress too, as Direct3D's screen
- *   updates show a long paint partly.
+ *   updates show a long paint partly. The child stamps the flush with System.nanoTime, which on
+ *   Windows reads the system-wide performance counter, so the parent counts only the reads that
+ *   ended within the wait: on a busy machine the announcement can arrive after the timeout flush
+ *   presented the green legitimately. Such an attempt is repeated.
  * - OUTSIDE: drawing on the frame outside any paint cycle (getGraphics) reaches the screen
  *   through the flusher's timeout flush.
  * - SWING: a Swing repaint reaches the screen (its paint cycle ends in updateWindows).
@@ -81,12 +85,13 @@ private static final String EXIT = "EXIT";
 
 /** How long the stalled paint waits between its mid-paint flush and its last fill: below the timeout flush's 100 ms. */
 private static final int STALL_MS = 50;
-/** How long the parent watches the stalled paint once the child announced it: within the stall. */
-private static final int WATCH_MS = 35;
+/** How often the parent sends STALL when the child's announcement arrived too late to watch the stall. */
+private static final int STALL_ATTEMPTS = 5;
 /** How long a change may take to reach the screen (the timeout flush comes after 100 ms). */
 private static final int REACH_TIMEOUT_MS = 5000;
 private static final int POLL_MS = 20;
 private static final long CHILD_TIMEOUT_S = 120;
+private static final long PAINT_TIMEOUT_S = 30;
 
 private static final int CHANNEL_TOLERANCE = 8;
 
@@ -96,7 +101,8 @@ private static final int WINDOW_SIZE = 300;
 private static final int SPRITE_SIZE = 64;
 
 // the child's state, set on the event thread
-private static volatile boolean stallNextPaint;
+/** Set for the frame's next paint to stall, which counts it down once it filled red. */
+private static volatile CountDownLatch stalledPaint;
 private static volatile Color frameColor = Color.BLUE;
 private static volatile Color panelColor = Color.GRAY;
 private static final BufferedImage SPRITE = new BufferedImage(SPRITE_SIZE, SPRITE_SIZE, BufferedImage.TYPE_INT_RGB);
@@ -111,9 +117,6 @@ void main(String[] args) throws Exception {
     try (BufferedReader output = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
          Writer input = new OutputStreamWriter(child.getOutputStream(), StandardCharsets.UTF_8)) {
         String ready = awaitLine(output, READY);
-        if (ready == null) {
-            throw new RuntimeException("the child ended before it was ready");
-        }
         if (ready.equals(NOT_ENABLED)) {
             throw new SkippedException("Skia is not enabled: nothing to test");
         }
@@ -124,24 +127,7 @@ void main(String[] args) throws Exception {
         expect(robot, frameCenter, Color.BLUE, "the frame's first paint");
         expect(robot, panelCenter, Color.GRAY, "the Swing frame's first paint");
 
-        send(input, STALL);
-        awaitLine(output, STALLED);
-        long watchEnd = System.currentTimeMillis() + WATCH_MS;
-        int reads = 0;
-        while (System.currentTimeMillis() < watchEnd) {
-            Color seen = robot.getPixelColor(frameCenter.x, frameCenter.y);
-            reads++;
-            if (close(seen, Color.GREEN)) {
-                throw new RuntimeException("a flush in the middle of a paint presented the window: the screen shows "
-                        + "the paint's first fill (green) after " + reads + " reads");
-            }
-        }
-        if (reads == 0) {
-            throw new RuntimeException("the screen was not read while the paint stalled");
-        }
-        System.out.println("the stalled paint: " + reads + " reads, none showed it half-painted");
-        expect(robot, frameCenter, Color.RED, "the stalled paint's end");
-        awaitLine(output, DONE);
+        watchStalledPaint(robot, frameCenter, input, output);
 
         send(input, OUTSIDE);
         awaitLine(output, DONE);
@@ -167,7 +153,44 @@ void main(String[] args) throws Exception {
     System.out.println("PASSED");
 }
 
-/** Echoes the child's output up to the line that starts with the prefix (or NOT_ENABLED), which it returns. */
+/** Sends STALL until the screen was read during the stall; fails when a read showed the paint's first fill. */
+private static void watchStalledPaint(Robot robot, Point frameCenter, Writer input, BufferedReader output)
+        throws Exception {
+    for (int attempt = 1; attempt <= STALL_ATTEMPTS; attempt++) {
+        send(input, STALL);
+        String stalled = awaitLine(output, STALLED);
+        long flushNanos = Long.parseLong(stalled.substring(STALLED.length()).trim());
+        long watchEnd = flushNanos + TimeUnit.MILLISECONDS.toNanos(STALL_MS);
+        int reads = 0;
+        while (true) {
+            Color seen = robot.getPixelColor(frameCenter.x, frameCenter.y);
+            long readEnd = System.nanoTime();
+            if (readEnd >= watchEnd) {
+                break;   // the read may have come after the stall
+            }
+            reads++;
+            if (close(seen, Color.GREEN)) {
+                throw new RuntimeException("a flush in the middle of a paint presented the window: the screen shows "
+                        + "the paint's first fill (green) " + TimeUnit.NANOSECONDS.toMillis(readEnd - flushNanos)
+                        + " ms after the flush, at read " + reads);
+            }
+        }
+        expect(robot, frameCenter, Color.RED, "the stalled paint's end");
+        awaitLine(output, DONE);
+        if (reads > 0) {
+            System.out.println("the stalled paint: " + reads + " reads, none showed it half-painted");
+            return;
+        }
+        System.out.println("attempt " + attempt + ": the announcement came after the stall, the screen was not read");
+    }
+    throw new RuntimeException("the screen was not read while the paint stalled, in " + STALL_ATTEMPTS + " attempts");
+}
+
+/**
+ * Echoes the child's output up to the line that starts with the prefix (or NOT_ENABLED), which it returns, and
+ * skips the lines the runtime prints itself. Fails on another line of the protocol, which shows the child out of
+ * step, and when the child's output ends.
+ */
 private static String awaitLine(BufferedReader output, String prefix) throws Exception {
     String line;
     while ((line = output.readLine()) != null) {
@@ -175,8 +198,11 @@ private static String awaitLine(BufferedReader output, String prefix) throws Exc
         if (line.startsWith(prefix) || line.equals(NOT_ENABLED)) {
             return line;
         }
+        if (line.startsWith(READY) || line.startsWith(STALLED) || line.equals(DONE)) {
+            throw new RuntimeException("the child printed " + line + " where " + prefix + " was expected");
+        }
     }
-    return null;
+    throw new RuntimeException("the child's output ended where " + prefix + " was expected");
 }
 
 private static void send(Writer input, String command) throws Exception {
@@ -219,13 +245,14 @@ private void child() throws Exception {
 
         @Override
         public void paint(Graphics graphics) {
-            if (stallNextPaint) {
-                stallNextPaint = false;
+            CountDownLatch stalled = stalledPaint;
+            if (stalled != null) {
+                stalledPaint = null;
                 graphics.setColor(Color.GREEN);
                 graphics.fillRect(0, 0, getWidth(), getHeight());
                 SPRITE.setRGB(0, 0, SPRITE.getRGB(0, 0) + 1);   // modified: its blit uploads it and flushes the queue
                 graphics.drawImage(SPRITE, 0, 0, null);
-                System.out.println(STALLED);
+                System.out.println(STALLED + " " + System.nanoTime());
                 try {
                     Thread.sleep(STALL_MS);
                 } catch (InterruptedException exception) {
@@ -235,6 +262,9 @@ private void child() throws Exception {
             }
             graphics.setColor(frameColor);
             graphics.fillRect(0, 0, getWidth(), getHeight());
+            if (stalled != null) {
+                stalled.countDown();
+            }
         }
     };
     JPanel panel = new JPanel() {
@@ -268,10 +298,13 @@ private void child() throws Exception {
     while ((command = commands.readLine()) != null && !command.equals(EXIT)) {
         switch (command) {
             case STALL -> {
-                stallNextPaint = true;
+                // the repaint posts its paint event later: wait for the paint itself
+                CountDownLatch stalled = new CountDownLatch(1);
+                stalledPaint = stalled;
                 frame.repaint();
-                // the paint is done once the event queue ran it
-                EventQueue.invokeAndWait(() -> { });
+                if (!stalled.await(PAINT_TIMEOUT_S, TimeUnit.SECONDS)) {
+                    throw new RuntimeException("the frame was not repainted within " + PAINT_TIMEOUT_S + " s");
+                }
             }
             case OUTSIDE -> EventQueue.invokeAndWait(() -> {
                 Graphics graphics = frame.getGraphics();
