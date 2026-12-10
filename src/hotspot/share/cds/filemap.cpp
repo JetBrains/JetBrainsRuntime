@@ -245,6 +245,8 @@ void FileMapHeader::populate(FileMapInfo *info, size_t core_region_alignment,
   _max_heap_size = MaxHeapSize;
   _use_optimized_module_handling = CDSConfig::is_using_optimized_module_handling();
   _has_aot_linked_classes = CDSConfig::is_dumping_aot_linked_classes();
+  _has_custom_system_class_loader = CDSConfig::has_custom_system_class_loader();
+  _aot_allow_custom_system_class_loader = AOTAllowCustomSystemClassLoader;
   _has_full_module_graph = CDSConfig::is_dumping_full_module_graph();
 
   // The following fields are for sanity checks for whether this archive
@@ -320,6 +322,8 @@ void FileMapHeader::print(outputStream* st) {
   st->print_cr("- use_optimized_module_handling:  %d", _use_optimized_module_handling);
   st->print_cr("- has_full_module_graph           %d", _has_full_module_graph);
   st->print_cr("- has_aot_linked_classes          %d", _has_aot_linked_classes);
+  st->print_cr("- custom_system_class_loader:     %d", _has_custom_system_class_loader);
+  st->print_cr("- allow_custom_system_loader:     %d", _aot_allow_custom_system_class_loader);
 }
 
 bool FileMapInfo::validate_class_location() {
@@ -2013,6 +2017,20 @@ bool FileMapHeader::validate() {
       return false;
 
     }
+  }
+
+  // A custom system loader changes class classification depending on this flag.
+  // Conservatively require the recorded mode even if no custom system loader
+  // is specified in the current run.
+  if (_has_custom_system_class_loader &&
+      _aot_allow_custom_system_class_loader != AOTAllowCustomSystemClassLoader) {
+    aot_log_error(aot)(
+        "%s was created with java.system.class.loader specified and "
+        "AOTAllowCustomSystemClassLoader=%s, but the current value is %s",
+        file_type,
+        _aot_allow_custom_system_class_loader ? "true" : "false",
+        AOTAllowCustomSystemClassLoader ? "true" : "false");
+    return false;
   }
 
   // This must be done after header validation because it might change the

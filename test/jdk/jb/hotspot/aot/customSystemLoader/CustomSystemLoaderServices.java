@@ -85,7 +85,7 @@ public class CustomSystemLoaderServices {
             checkApplication(tester.productionRun(action.equals("agent")
                 ? new String[] {agent, "-XX:AOTMode=auto", "-XX:-AOTAllowCustomSystemClassLoader"}
                 : new String[] {"-XX:AOTMode=auto", "-XX:-AOTAllowCustomSystemClassLoader"}), action, false)
-                .shouldContain("It cannot be used when the java.system.class.loader property is specified.");
+                .shouldContain("AOTAllowCustomSystemClassLoader=true, but the current value is false");
         }
         tester.action = "agent";
         for (String mode : new String[] {"on", "off"}) {

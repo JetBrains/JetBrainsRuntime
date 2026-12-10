@@ -485,6 +485,7 @@ bool AOTConstantPoolResolver::is_indy_resolution_deterministic(ConstantPool* cp,
   }
 
   if (AOTAllowCustomSystemClassLoader &&
+      CDSConfig::has_custom_system_class_loader() &&
       pool_holder->class_loader() == nullptr &&
       !pool_holder->module()->is_named()) {
     return false;

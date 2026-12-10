@@ -609,6 +609,8 @@ void Modules::ArchivedProperty::runtime_check() const {
   bool disable = false;
   // AOT-linked archives always validate the recorded system loader property.
   // Metadata-only inputs require this check only for opt-in AOT cache assembly.
+  // Opt-in metadata-only archives keep custom classes unregistered and
+  // validate their bytes before reuse; builtin APP entries are loader-independent.
   if (strcmp(_prop, "java.system.class.loader") == 0 &&
       !(AOTAllowCustomSystemClassLoader && CDSConfig::is_dumping_final_static_archive()) &&
       !FileMapInfo::current_info()->header()->has_aot_linked_classes()) {

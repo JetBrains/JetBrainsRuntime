@@ -37,6 +37,7 @@
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import jdk.test.lib.cds.CDSAppTester;
@@ -51,44 +52,71 @@ public class CustomSystemLoaderAssemblyIsolation {
         for (boolean trainingEnabled : new boolean[] {true, false}) {
             System.out.println("CASE: training opt-in=" + trainingEnabled + ", assembly opt-in=true");
             Tester tester = new Tester(trainingEnabled);
-            tester.runAOTAssemblyWorkflow();
-            Path cache = Path.of(tester.aotCacheFile());
-            if (!Files.isRegularFile(cache) || Files.size(cache) == 0) {
-                throw new RuntimeException("AOT cache was not created: " + cache);
+            if (trainingEnabled) {
+                tester.runAOTAssemblyWorkflow();
+                Path cache = Path.of(tester.aotCacheFile());
+                if (!Files.isRegularFile(cache) || Files.size(cache) == 0) {
+                    throw new RuntimeException("AOT cache was not created: " + cache);
+                }
+                tester.productionRun()
+                    .shouldHaveExitValue(0)
+                    .shouldContain("Using AOT-linked classes: true")
+                    .shouldContain("LOADER_INIT_PHASE=production")
+                    .shouldContain("LOADER_CONSTRUCTOR_PHASE=production")
+                    .shouldContain("ISOLATION_PROBE_COMPLETED");
+                tester.productionRun(new String[] {"-XX:AOTMode=off"})
+                    .shouldHaveExitValue(0)
+                    .shouldContain("LOADER_INIT_PHASE=production")
+                    .shouldContain("LOADER_CONSTRUCTOR_PHASE=production")
+                    .shouldContain("ISOLATION_PROBE_COMPLETED");
+            } else {
+                List<String> options = new ArrayList<>(List.of(tester.vmArgs(CDSAppTester.RunMode.TRAINING)));
+                options.addAll(List.of(
+                    "-XX:AOTMode=record", "-XX:AOTConfiguration=" + tester.name() + ".aotconfig",
+                    "-cp", ClassFileInstaller.getJarPath("app.jar"),
+                    "CustomSystemLoaderAssemblyIsolation$App"));
+                OutputAnalyzer training = ProcessTools.executeProcess(
+                    ProcessTools.createTestJavaProcessBuilder(options.toArray(String[]::new)));
+                training.shouldHaveExitValue(0);
+                tester.checkExecution(training, CDSAppTester.RunMode.TRAINING);
+                checkRejectedAssembly(tester, true,
+                    "AOTAllowCustomSystemClassLoader=false, but the current value is true");
             }
-            tester.productionRun()
-                .shouldHaveExitValue(0)
-                .shouldContain("Using AOT-linked classes: true")
-                .shouldContain("LOADER_INIT_PHASE=production")
-                .shouldContain("LOADER_CONSTRUCTOR_PHASE=production")
-                .shouldContain("ISOLATION_PROBE_COMPLETED");
-            tester.productionRun(new String[] {"-XX:AOTMode=off"})
-                .shouldHaveExitValue(0)
-                .shouldContain("LOADER_INIT_PHASE=production")
-                .shouldContain("LOADER_CONSTRUCTOR_PHASE=production")
-                .shouldContain("ISOLATION_PROBE_COMPLETED");
 
             System.out.println("CASE: training opt-in=" + trainingEnabled + ", assembly opt-in=false");
-            Path rejectedCache = Path.of(tester.name() + "-without-optin.aot").toAbsolutePath();
-            if (Files.exists(rejectedCache)) {
-                throw new RuntimeException("Output cache already exists: " + rejectedCache);
-            }
-            List<String> options = List.of(
-                "-XX:+UnlockExperimentalVMOptions", "-XX:-AOTAllowCustomSystemClassLoader",
-                "-Djava.system.class.loader=CustomSystemLoaderAssemblyIsolation$Loader",
-                "-D" + PROPERTY + "=assembly",
-                "-XX:AOTMode=create", "-XX:AOTConfiguration=" + tester.name() + ".aotconfig",
-                "-XX:AOTCache=" + rejectedCache, "-Xlog:aot=info",
-                "-cp", ClassFileInstaller.getJarPath("app.jar"),
-                "CustomSystemLoaderAssemblyIsolation$App");
-            ProcessTools.executeProcess(
-                ProcessTools.createTestJavaProcessBuilder(options.toArray(String[]::new)))
-                .shouldHaveExitValue(1)
-                .shouldContain("CUSTOM_LOADER_INITIALIZED_DURING_ASSEMBLY")
-                .shouldNotContain("ISOLATION_PROBE_COMPLETED");
-            if (Files.exists(rejectedCache)) {
-                throw new RuntimeException("Loader initialization failure created a cache: " + rejectedCache);
-            }
+            checkRejectedAssembly(tester, false, trainingEnabled
+                ? "AOTAllowCustomSystemClassLoader=true, but the current value is false"
+                : "CUSTOM_LOADER_INITIALIZED_DURING_ASSEMBLY");
+        }
+    }
+
+    private static void checkRejectedAssembly(Tester tester, boolean enabled, String diagnostic) throws Exception {
+        Path rejectedCache = Path.of(tester.name() + "-assembly-" + enabled + ".aot").toAbsolutePath();
+        if (Files.exists(rejectedCache)) {
+            throw new RuntimeException("Output cache already exists: " + rejectedCache);
+        }
+        List<String> options = List.of(
+            "-XX:+UnlockExperimentalVMOptions",
+            "-XX:" + (enabled ? "+" : "-") + "AOTAllowCustomSystemClassLoader",
+            "-Djava.system.class.loader=CustomSystemLoaderAssemblyIsolation$Loader",
+            "-D" + PROPERTY + "=assembly",
+            "-XX:AOTMode=create", "-XX:AOTConfiguration=" + tester.name() + ".aotconfig",
+            "-XX:AOTCache=" + rejectedCache, "-Xlog:aot=info",
+            "-cp", ClassFileInstaller.getJarPath("app.jar"),
+            "CustomSystemLoaderAssemblyIsolation$App");
+        OutputAnalyzer out = ProcessTools.executeProcess(
+            ProcessTools.createTestJavaProcessBuilder(options.toArray(String[]::new)));
+        out.shouldHaveExitValue(1)
+           .shouldContain(diagnostic)
+           .shouldNotContain("ISOLATION_PROBE_COMPLETED")
+           .shouldNotContain("A fatal error has been detected");
+        if (enabled != tester.trainingEnabled) {
+            out.shouldNotContain("CUSTOM_LOADER_INITIALIZED_DURING_ASSEMBLY")
+               .shouldNotContain("LOADER_INIT_PHASE=")
+               .shouldNotContain("LOADER_CONSTRUCTOR_PHASE=");
+        }
+        if (Files.exists(rejectedCache)) {
+            throw new RuntimeException("Rejected assembly created a cache: " + rejectedCache);
         }
     }
 

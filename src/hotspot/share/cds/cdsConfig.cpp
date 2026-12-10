@@ -49,6 +49,7 @@ bool CDSConfig::_is_using_optimized_module_handling = true;
 bool CDSConfig::_is_dumping_full_module_graph = true;
 bool CDSConfig::_is_using_full_module_graph = true;
 bool CDSConfig::_has_aot_linked_classes = false;
+bool CDSConfig::_has_custom_system_class_loader = false;
 bool CDSConfig::_is_single_command_training = false;
 bool CDSConfig::_has_temp_aot_config_file = false;
 bool CDSConfig::_old_cds_flags_used = false;
@@ -76,6 +77,7 @@ DEBUG_ONLY(static bool _cds_ergo_initialize_started = false);
 
 void CDSConfig::ergo_initialize() {
   DEBUG_ONLY(_cds_ergo_initialize_started = true);
+  _has_custom_system_class_loader = Arguments::get_property("java.system.class.loader") != nullptr;
 
   if (is_dumping_static_archive() && !is_dumping_final_static_archive()) {
     // Note: -Xshare and -XX:AOTMode flags are mutually exclusive.
@@ -959,8 +961,7 @@ bool CDSConfig::is_dumping_aot_linked_classes() {
   if (is_dumping_preimage_static_archive()) {
     return false;
   } else if (is_dumping_dynamic_archive()) {
-    if (AOTAllowCustomSystemClassLoader &&
-        Arguments::get_property("java.system.class.loader") != nullptr) {
+    if (AOTAllowCustomSystemClassLoader && has_custom_system_class_loader()) {
       // Only the static archive records the system loader property.
       // A custom-loader dynamic layer requires an AOT-linked base to validate it.
       FileMapInfo* base = FileMapInfo::current_info();

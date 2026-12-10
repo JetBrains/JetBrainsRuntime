@@ -41,6 +41,7 @@ class CDSConfig : public AllStatic {
   static bool _is_dumping_full_module_graph;
   static bool _is_using_full_module_graph;
   static bool _has_aot_linked_classes;
+  static bool _has_custom_system_class_loader;
   static bool _is_single_command_training;
   static bool _has_temp_aot_config_file;
 
@@ -89,6 +90,7 @@ public:
 
   // Initialization and command-line checking
   static void ergo_initialize() NOT_CDS_RETURN;
+  static bool has_custom_system_class_loader() { return CDS_ONLY(_has_custom_system_class_loader) NOT_CDS(false);}
   static void set_old_cds_flags_used()                       { CDS_ONLY(_old_cds_flags_used = true); }
   static bool old_cds_flags_used()                           { return CDS_ONLY(_old_cds_flags_used) NOT_CDS(false); }
   static bool new_aot_flags_used()                           { return CDS_ONLY(_new_aot_flags_used) NOT_CDS(false); }

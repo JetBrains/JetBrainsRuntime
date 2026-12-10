@@ -97,6 +97,37 @@ public class CustomSystemLoaderDefaultArchive {
             check(run(loader, "-Xshare:on", "-XX:SharedArchiveFile=" + customTop))
                 .shouldContain("Using AOT-linked classes: false");
         }
+        String legacyTop = Path.of("legacy-custom-top-" + compact + ".jsa").toAbsolutePath().toString();
+        System.out.println("CASE: metadata dynamic dump with custom loader and opt-in disabled");
+        run(A, "-XX:-AOTAllowCustomSystemClassLoader", "-XX:-AOTClassLinking",
+            "-Xshare:on", "-XX:ArchiveClassesAtExit=" + legacyTop)
+            .shouldHaveExitValue(0)
+            .shouldContain("PROBE_COMPLETED")
+            .shouldContain("MAIN_DEFINITIONS=1");
+        if (!Files.isRegularFile(Path.of(legacyTop)) || Files.size(Path.of(legacyTop)) == 0) {
+            throw new AssertionError("Legacy dynamic dump did not create an archive");
+        }
+        System.out.println("CASE: legacy metadata archive with opt-in still disabled");
+        run(A, "-XX:-AOTAllowCustomSystemClassLoader", "-Xshare:on", "-XX:SharedArchiveFile=" + legacyTop)
+            .shouldHaveExitValue(0)
+            .shouldContain("PROBE_COMPLETED")
+            .shouldContain("MAIN_DEFINITIONS=1")
+            .shouldNotContain("A fatal error has been detected");
+        for (String loader : new String[] {A, B, null}) {
+            System.out.println("CASE: legacy metadata archive with opt-in enabled, loader=" + loader);
+            run(loader, "-Xshare:on", "-XX:SharedArchiveFile=" + legacyTop)
+                .shouldHaveExitValue(1)
+                .shouldContain("AOTAllowCustomSystemClassLoader=false, but the current value is true")
+                .shouldNotContain("PROBE_COMPLETED")
+                .shouldNotContain("A fatal error has been detected");
+            run(loader, "-Xshare:auto", "-XX:SharedArchiveFile=" + legacyTop)
+                .shouldHaveExitValue(0)
+                .shouldContain("AOTAllowCustomSystemClassLoader=false, but the current value is true")
+                .shouldContain("PROBE_COMPLETED")
+                .shouldContain("MAIN_DEFINITIONS=1")
+                .shouldNotContain("A fatal error has been detected");
+        }
+
         String builtinTop = Path.of("builtin-top-" + compact + ".jsa").toAbsolutePath().toString();
         System.out.println("CASE: builtin-loader dynamic dump over default base");
         check(run(null, "-Xshare:on", "-XX:+AOTClassLinking", "-XX:ArchiveClassesAtExit=" + builtinTop));
@@ -139,8 +170,8 @@ public class CustomSystemLoaderDefaultArchive {
         run(A, "-XX:AOTMode=create", "-XX:AOTConfiguration=" + config,
             "-XX:AOTCache=" + rejected, "-XX:-AOTAllowCustomSystemClassLoader")
             .shouldHaveExitValue(1)
-            .shouldContain("LOADER_CREATED=" + A)
-            .shouldContain("Unable to resolve class from CDS archive:")
+            .shouldContain("AOTAllowCustomSystemClassLoader=true, but the current value is false")
+            .shouldNotContain("LOADER_CREATED=")
             .shouldNotContain("PROBE_COMPLETED")
             .shouldNotContain("A fatal error has been detected");
         if (Files.exists(rejected)) throw new AssertionError("Rejected assembly created a cache");
@@ -156,9 +187,11 @@ public class CustomSystemLoaderDefaultArchive {
         System.out.println("CASE: incompatible OFF-to-ON class classification is rejected during assembly");
         run(A, "-XX:AOTMode=create", "-XX:AOTConfiguration=" + offConfig, "-XX:AOTCache=" + onCache)
             .shouldHaveExitValue(1)
-            .shouldContain("Unable to resolve class from CDS archive:")
+            .shouldContain("AOTAllowCustomSystemClassLoader=false, but the current value is true")
+            .shouldNotContain("LOADER_CREATED=")
             .shouldNotContain("PROBE_COMPLETED")
             .shouldNotContain("A fatal error has been detected");
+        if (Files.exists(Path.of(onCache))) throw new AssertionError("Rejected assembly created a cache");
     }
 
     private static OutputAnalyzer check(OutputAnalyzer out) {

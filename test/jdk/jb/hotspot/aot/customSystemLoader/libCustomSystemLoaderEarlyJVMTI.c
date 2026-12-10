@@ -82,9 +82,12 @@ static void JNICALL class_hook(jvmtiEnv* jvmti, JNIEnv* env, jclass redefining,
         if (phase != JVMTI_PHASE_LIVE) error("application hook not in live phase", phase);
         target_loader_matches = public_system_loader != NULL &&
             (*env)->IsSameObject(env, loader, public_system_loader);
-        if (!target_loader_matches) error("application hook used a wrong system loader", 0);
-        printf("APPLICATION_CLASS_HOOK_PUBLIC_LOADER_OK\n");
-        fflush(stdout);
+        if (!target_loader_matches) {
+            error("application hook used a wrong system loader", 0);
+        } else {
+            printf("APPLICATION_CLASS_HOOK_PUBLIC_LOADER_OK\n");
+            fflush(stdout);
+        }
     }
 }
 

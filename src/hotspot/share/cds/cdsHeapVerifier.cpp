@@ -213,6 +213,7 @@ public:
           }
         }
 
+        // With opt-in enabled, holders outside java.base use the general verification below.
         if (field_ik->is_hidden() && ArchiveUtils::has_aot_initialized_mirror(field_ik) &&
             (!AOTAllowCustomSystemClassLoader || _ik->module()->name() == vmSymbols::java_base())) {
           // We have a static field in a core-library class that points to a method reference, which
