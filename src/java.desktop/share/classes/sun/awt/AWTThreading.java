@@ -375,12 +375,8 @@ public class AWTThreading {
         return getInstance(AWTAccessor.getEventQueueAccessor().getDispatchThread(eq));
     }
 
-    /**
-     * Returns the instance for the given EventDispatch thread, or {@code null} if {@code edt} is {@code null}
-     * (no EventDispatch thread is running, see JBR-6881).
-     */
     public static AWTThreading getInstance(Thread edt) {
-        if (edt == null) return null;
+        assert edt != null;
 
         return EDT_TO_INSTANCE_MAP.computeIfAbsent(edt, key -> theAWTThreadingFactory.get().apply(edt));
     }

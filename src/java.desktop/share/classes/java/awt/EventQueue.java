@@ -327,10 +327,7 @@ public class EventQueue {
             if (shouldNotify) {
                 if (theEvent.getSource() != AWTAutoShutdown.getInstance()) {
                     AWTAutoShutdown.getInstance().notifyThreadBusy(dispatchThread);
-                    // JBR-6881: dispatchThread is null when no EDT could be started (e.g. disposed AppContext)
-                    if (dispatchThread != null) {
-                        AWTThreading.getInstance(dispatchThread).notifyEventDispatchThreadBusy();
-                    }
+                    AWTThreading.getInstance(dispatchThread).notifyEventDispatchThreadBusy();
                 }
                 pushPopCond.signalAll();
             } else if (notifyID) {
@@ -543,10 +540,7 @@ public class EventQueue {
                     return event;
                 }
                 AWTAutoShutdown.getInstance().notifyThreadFree(dispatchThread);
-                // JBR-6881: getNextEvent() may be called on a non-EDT thread while no EDT exists
-                if (dispatchThread != null) {
-                    AWTThreading.getInstance(dispatchThread).notifyEventDispatchThreadFree();
-                }
+                AWTThreading.getInstance(dispatchThread).notifyEventDispatchThreadFree();
                 pushPopCond.await();
             } finally {
                 pushPopLock.unlock();
