@@ -30,6 +30,7 @@ import sun.awt.SunToolkit;
 import sun.awt.im.InputMethodAdapter;
 import sun.awt.wl.WLComponentPeer;
 import sun.awt.wl.WLScale;
+import sun.awt.wl.WLToolkit;
 import sun.util.logging.PlatformLogger;
 
 import java.awt.AWTEvent;
@@ -40,6 +41,7 @@ import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Window;
 import java.awt.event.InputMethodEvent;
+import java.awt.event.InvocationEvent;
 import java.awt.font.TextAttribute;
 import java.awt.font.TextHitInfo;
 import java.awt.im.InputMethodHighlight;
@@ -815,6 +817,9 @@ final class WLInputMethodZwpTextInputV3 extends InputMethodAdapter {
     /** Changes that have been sent by the compositor but not yet applied on our side (because a zwp_text_input_v3::done event hasn't been received yet). */
     private IncomingChanges wlIncomingChanges = null;
 
+    /** Whether context enable is pending on the EDT (posted by {@link #wlEnableContextLater) */
+    private boolean wlContextEnablePending = false;
+
 
     /* Wayland-side methods section */
 
@@ -961,6 +966,25 @@ final class WLInputMethodZwpTextInputV3 extends InputMethodAdapter {
         return awtActivationStatus == AWTActivationStatus.ACTIVATED &&
                !awtNativeImIsExplicitlyDisabled &&
                wlInputContextState.getCurrentWlSurfacePtr() != 0;
+    }
+
+    private void wlEnableContextLater() {
+        assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
+        if (wlContextEnablePending) {
+            return;
+        }
+        wlContextEnablePending = true;
+
+        WLToolkit.postEvent(new InvocationEvent(WLToolkit.getDefaultToolkit(), () -> {
+            wlContextEnablePending = false;
+            try {
+                if (wlContextHasToBeEnabled() && wlContextCanBeEnabledNow()) {
+                    wlEnableContextNow();
+                }
+            } catch (Exception e) {
+                log.severe("Deferred wlEnableContextNow() threw exception, this=" + this, e);
+            }
+        }));
     }
 
     private void wlEnableContextNow() {
@@ -1319,9 +1343,7 @@ final class WLInputMethodZwpTextInputV3 extends InputMethodAdapter {
 
             wlInputContextState.setCurrentWlSurfacePtr(enteredWlSurfacePtr);
 
-            if (wlContextHasToBeEnabled() && wlContextCanBeEnabledNow()) {
-                wlEnableContextNow();
-            }
+            wlEnableContextLater();
         } catch (Exception err) {
             log.severe("Failed to handle a zwp_text_input_v3::enter event (enteredWlSurfacePtr=0x" + Long.toHexString(enteredWlSurfacePtr) + ").", err);
         }
@@ -1547,9 +1569,8 @@ final class WLInputMethodZwpTextInputV3 extends InputMethodAdapter {
             // Sending pending changes (if any)
 
             if (wlContextHasToBeEnabled() && wlContextCanBeEnabledNow()) {
-                wlEnableContextNow();
-            }
-            if (wlPendingChanges != null && wlInputContextState.getCurrentWlSurfacePtr() != 0 && wlCanSendChangesNow()) {
+                wlEnableContextLater();
+            } else if (wlPendingChanges != null && wlInputContextState.getCurrentWlSurfacePtr() != 0 && wlCanSendChangesNow()) {
                 wlSendPendingChangesNow();
             }
         } catch (Exception err) {
