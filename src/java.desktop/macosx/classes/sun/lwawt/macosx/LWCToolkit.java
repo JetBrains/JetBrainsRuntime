@@ -869,9 +869,10 @@ public final class LWCToolkit extends LWToolkit {
             ((LWCToolkit)Toolkit.getDefaultToolkit()).getSystemEventQueueForInvokeAndWait().postEvent(invocationEvent);
         }
 
-        if (DISPOSE_INVOCATION_ON_EDT_FREE) {
+        AWTThreading awtThreading = AWTThreading.getInstance(component);
+        if (DISPOSE_INVOCATION_ON_EDT_FREE && awtThreading != null) { // null: no EDT (JBR-6881)
             CompletableFuture<Void> eventDispatchThreadFreeFuture =
-              AWTThreading.getInstance().onEventDispatchThreadFree(() -> {
+              awtThreading.onEventDispatchThreadFree(() -> {
                   if (!invocationEvent.isCompleted(true)) {
                       // EventQueue is now empty but the posted InvocationEvent is still not dispatched,
                       // consider it lost then.
