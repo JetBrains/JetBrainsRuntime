@@ -24,6 +24,7 @@
  */
 package sun.java2d.skia;
 
+import sun.awt.image.BufImgSurfaceData;
 import sun.java2d.SurfaceData;
 import sun.java2d.loops.Blit;
 import sun.java2d.loops.CompositeType;
@@ -275,7 +276,7 @@ final class SKSurfaceToSoftwareBlit extends Blit {
 
     /** The destination's pixel format ({@code SKSurfaceData.PF_*}). */
     private final int pixelFormat;
-    /** The last intermediate copy of a source under a complex clip, reused while it fits. */
+    /** The last intermediate copy of a source (blitThroughCopy), reused while it fits. */
     private WeakReference<SurfaceData> cachedSource;
 
     SKSurfaceToSoftwareBlit(SurfaceType destinationType, int pixelFormat) {
@@ -283,7 +284,13 @@ final class SKSurfaceToSoftwareBlit extends Blit {
         this.pixelFormat = pixelFormat;
     }
 
-    private synchronized void complexClipBlit(SurfaceData source, SurfaceData destination, Composite composite,
+    /**
+     * Reads the source back into an intermediate image, then blits that with the destination's own loop on the calling
+     * thread: for a clip that is not a rectangle, and for a destination the render queue may not lock (only
+     * {@code BufferedImage} rasters can be locked from the flusher; a GDI window's surface, whose type derives from
+     * IntRgb, cannot).
+     */
+    private synchronized void blitThroughCopy(SurfaceData source, SurfaceData destination, Composite composite,
                                               Region clip, int sx, int sy, int dx, int dy, int width, int height) {
         SurfaceData previousCopy = cachedSource != null ? cachedSource.get() : null;
         int imageType = switch (pixelFormat) {
@@ -316,9 +323,13 @@ final class SKSurfaceToSoftwareBlit extends Blit {
             width = clip.getWidth();
             height = clip.getHeight();
             if (!clip.isRectangular()) {
-                complexClipBlit(source, destination, composite, clip, sx, sy, dx, dy, width, height);
+                blitThroughCopy(source, destination, composite, clip, sx, sy, dx, dy, width, height);
                 return;
             }
+        }
+        if (!(destination instanceof BufImgSurfaceData)) {
+            blitThroughCopy(source, destination, composite, clip, sx, sy, dx, dy, width, height);
+            return;
         }
         SKRenderQueue renderQueue = SKRenderQueue.getInstance();
         renderQueue.lock();
