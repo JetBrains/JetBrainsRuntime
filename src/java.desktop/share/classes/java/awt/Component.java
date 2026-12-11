@@ -10512,6 +10512,7 @@ public abstract class Component implements ImageObserver, MenuContainer,
     // Note that the method is overridden in the Window class,
     // a window doesn't need to be updated in the Z-order.
     void updateZOrder() {
+        if (peer instanceof LightweightPeer) return;
         peer.setZOrder(getHWPeerAboveMe());
     }
     /**
