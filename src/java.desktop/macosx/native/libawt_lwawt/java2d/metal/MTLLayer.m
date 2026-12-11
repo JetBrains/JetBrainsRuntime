@@ -173,10 +173,12 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
 }
 
 + (void) releaseLayer:(MTLLayer*)layer {
+    __block MTLLayer *weakLayer = layer; // avoid block-retain
     // Ensure main thread releases the MTLLayer instance later:
     [ThreadUtilities performOnMainThreadWaiting:NO useJavaModes:NO // critical
                                           block:^(){
-        [layer release];
+        // release MTLLayer on main thread:
+        [weakLayer release];
     }];
 }
 
@@ -272,6 +274,8 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
             // Keep Fence from now:
             releaseFence = NO;
 
+            __block MTLLayer *layer = self; // avoid block-retain
+
             id <MTLBlitCommandEncoder> blitEncoder = [commandBuf blitCommandEncoder];
 
             [blitEncoder
@@ -285,28 +289,29 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
 
             if (@available(macOS 10.15.4, *)) {
                 [self retain];
+                // use layer (weak-ref) in block:
                 [mtlDrawable addPresentedHandler:^(id <MTLDrawable> drawable) {
                     // note: called anyway even if drawable.present() not called!
                     const CFTimeInterval presentedTime = drawable.presentedTime;
                     if (presentedTime != 0.0) {
-                        if (self.perfCountersEnabled) {
-                            [self countFramePresentedCallback];
+                        if (layer.perfCountersEnabled) {
+                            [layer countFramePresentedCallback];
                         }
 #if TRACE_DISPLAY_ON
                         const CFTimeInterval now = CACurrentMediaTime();
                         const CFTimeInterval presentedHandlerLatency = (now - nextDrawableTime);
-                        const CFTimeInterval frameInterval = (self.lastPresentedTime != 0.0) ? (presentedTime - self.lastPresentedTime) : -1.0;
+                        const CFTimeInterval frameInterval = (layer.lastPresentedTime != 0.0) ? (presentedTime - layer.lastPresentedTime) : -1.0;
                         J2dRlsTraceLn(J2D_TRACE_VERBOSE,
                                       "[%.6lf] MTLLayer_blitTexture_PresentedHandler: drawable(%d) presented"
                                       " - presentedHandlerLatency = %.3lf ms frameInterval = %.3lf ms",
                                       CACurrentMediaTime(), [MTLLayer getDrawableId:drawable],
                                       1000.0 * presentedHandlerLatency, 1000.0 * frameInterval
                         );
-                        self.lastPresentedTime = presentedTime;
+                        layer.lastPresentedTime = presentedTime;
 #endif
                     } else {
-                        if (self.perfCountersEnabled) {
-                            [self countFrameDroppedCallback];
+                        if (layer.perfCountersEnabled) {
+                            [layer countFrameDroppedCallback];
                         }
                         if (TRACE_DISPLAY) {
                             const CFTimeInterval now = CACurrentMediaTime();
@@ -319,7 +324,7 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
                             );
                         }
                     }
-                    [MTLLayer releaseLayer:self];
+                    [MTLLayer releaseLayer:layer];
                 }];
             }
             // Present drawable:
@@ -341,16 +346,17 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
             }
 
             [self retain];
+            // use layer (weak-ref) in block:
             [commandBuf addCompletedHandler:^(id <MTLCommandBuffer> commandbuf) {
                 // free drawable once processed:
-                [self freeDrawableCount];
+                [layer freeDrawableCount];
                 if (@available(macOS 10.15.4, *)) {
                     if (!isDisplaySyncEnabled()) {
                         const NSTimeInterval gpuTime = commandBuf.GPUEndTime - commandBuf.GPUStartTime;
-                        self.avgBlitFrameTime = gpuTime * a + self.avgBlitFrameTime * (1.0 - a);
+                        layer.avgBlitFrameTime = gpuTime * a + layer.avgBlitFrameTime * (1.0 - a);
                     }
                 }
-                [MTLLayer releaseLayer:self];
+                [MTLLayer releaseLayer:layer];
             }];
 
             [commandBuf commit];
@@ -488,9 +494,11 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
           destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blitEncoder endEncoding];
     [self retain];
+    __block MTLLayer *layer = self; // avoid block-retain
+    // use layer (weak-ref) in block:
     [commandbuf addCompletedHandler:^(id <MTLCommandBuffer> commandBuf) {
-        [self startRedraw];
-        [MTLLayer releaseLayer:self];
+        [layer startRedraw];
+        [MTLLayer releaseLayer:layer];
     }];
     [commandbuf commit];
 }
@@ -502,6 +510,8 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
         id <MTLCommandBuffer> commandbuf = [cbwrapper getCommandBuffer];
 
         [self retain];
+        __block MTLLayer *layer = self; // avoid block-retain
+        // use layer (weak-ref) in block:
         [commandbuf addCompletedHandler:^(id <MTLCommandBuffer> commandBuf) {
             [cbwrapper release];
             if (updateDisplay && isDisplaySyncEnabled()) {
@@ -509,10 +519,15 @@ BOOL MTLLayer_isExtraRedrawEnabled() {
                     J2dRlsTraceLn(J2D_TRACE_VERBOSE, "[%.6lf] MTLLayer_commitCommandBuffer: CompletedHandler", CACurrentMediaTime());
                 }
                 // Ensure layer will be redrawn asap to display new content:
-                [ThreadUtilities performOnMainThread:@selector(startRedrawIfNeeded) on:self withObject:nil
-                                       waitUntilDone:NO useJavaModes:NO]; // critical
+                [ThreadUtilities performOnMainThreadNowOrLater:NO // critical
+                                                     block:^(){
+                    [layer startRedrawIfNeeded];
+                     // release MTLLayer on main thread:
+                    [layer release];
+                }];
+            } else {
+                [MTLLayer releaseLayer:layer];
             }
-            [MTLLayer releaseLayer:self];
         }];
 
         [commandbuf commit];
