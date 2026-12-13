@@ -23,6 +23,7 @@
  */
 
 #include "gc/shared/dcevmSharedGC.hpp"
+#include "oops/access.inline.hpp"
 #include "oops/compressedOops.inline.hpp"
 #include "oops/compressedKlass.inline.hpp"
 #include "oops/instanceKlass.inline.hpp"
@@ -158,19 +159,18 @@ void DcevmSharedGC::update_fields(oop q, oop new_location) {
 
 void DcevmSharedGC::update_fields(oop new_obj, oop old_obj, int* cur, bool do_compat_check) {
   assert(cur != nullptr, "just checking");
-  char* to = (char*)cast_from_oop<HeapWord*>(new_obj);
-  char* src_base = (char *)cast_from_oop<HeapWord*>(old_obj);
-  while (*cur != 0) {
-    int raw = *cur;
-    if (raw > 0) {
-      cur++;
-      int src_offset = *cur;
+  char* const dst_base = (char*)cast_from_oop<HeapWord*>(new_obj);
+  char* const src_base = (char*)cast_from_oop<HeapWord*>(old_obj);
+  char* to = dst_base;
+  int raw;
+  while ((raw = *cur) != 0) {
+    if ((raw & UpdateInfoNonCopyMask) == 0) {
+      // copy segment (the common case): <len|flags> <src_offset>
+      int size = (raw & UpdateInfoLengthMask);
+      int src_offset = cur[1];
       HeapWord* from = (HeapWord*)(src_base + src_offset);
 
-      bool compat_check = do_compat_check && ((raw & UpdateInfoCompatFlag) != 0);
-      int size = (raw & UpdateInfoLengthMask);
-
-      if (!compat_check) {
+      if (!do_compat_check || (raw & UpdateInfoCompatFlag) == 0) {
         if (size == HeapWordSize) {
           *((HeapWord *) to) = *from;
         } else if (size == HeapWordSize * 2) {
@@ -181,7 +181,7 @@ void DcevmSharedGC::update_fields(oop new_obj, oop old_obj, int* cur, bool do_co
         }
       } else {
         assert(size == heapOopSize, "Must be one oop");
-        int dst_offset = (int)(to - (char*)cast_from_oop<HeapWord*>(new_obj));
+        int dst_offset = (int)(to - dst_base);
 
         oop obj = old_obj->obj_field(src_offset);
 
@@ -193,11 +193,40 @@ void DcevmSharedGC::update_fields(oop new_obj, oop old_obj, int* cur, bool do_co
         }
       }
       to += size;
-      cur++;
-    } else {
+      cur += 2;
+    } else if (raw < 0) {
+      // fill segment: <-len>
       Copy::fill_to_bytes(to, -raw, 0);
       to += -raw;
       cur++;
+    } else {
+      // init segment: <len|flags> <low 32 bits> <high 32 bits>
+      int size = (raw & UpdateInfoLengthMask);
+      julong bits = ((julong)(juint)cur[2] << 32) | (julong)(juint)cur[1];
+      if ((raw & UpdateInfoInitOopFlag) != 0) {
+        assert(size == heapOopSize, "Must be one oop");
+        // The handle is a GC root: during a full GC it already holds the post-compaction address.
+        oop value = RawAccess<>::oop_load((oop*)(uintptr_t)bits);
+        int dst_offset = (int)(to - dst_base);
+        if (do_compat_check) {
+          // Outside of GC (the object keeps its size). The slot still holds bytes of the old
+          // layout, so skip the SATB pre-barrier (AS_NO_KEEPALIVE), keep the card mark.
+          HeapAccess<AS_NO_KEEPALIVE>::oop_store_at(new_obj, dst_offset, value);
+        } else {
+          // during full GC compaction
+          new_obj->obj_field_put_raw(dst_offset, value);
+        }
+      } else {
+        switch (size) {
+          case 1: *(jbyte*)to  = (jbyte)bits;  break;
+          case 2: *(jshort*)to = (jshort)bits; break;
+          case 4: *(jint*)to   = (jint)bits;   break;
+          case 8: *(jlong*)to  = (jlong)bits;  break;
+          default: ShouldNotReachHere();
+        }
+      }
+      to += size;
+      cur += 3;
     }
   }
 }
@@ -205,15 +234,13 @@ void DcevmSharedGC::update_fields(oop new_obj, oop old_obj, int* cur, bool do_co
 void DcevmSharedGC::update_fields_in_old(oop old_obj, int* cur) {
   assert(cur != nullptr, "just checking");
   int dst_offset = 0;
-  while (*cur != 0) {
-    int raw = *cur;
-    if (raw > 0) {
-      cur++;
+  int raw;
+  while ((raw = *cur) != 0) {
+    if ((raw & UpdateInfoNonCopyMask) == 0) {
       int size = (raw & UpdateInfoLengthMask);
-
       if ((raw & UpdateInfoCompatFlag) != 0) {
         assert(size == heapOopSize, "Must be one oop");
-        int src_offset = *cur;
+        int src_offset = cur[1];
         oop obj = old_obj->obj_field(src_offset);
         if (obj != nullptr) {
           bool compatible = is_compatible(old_obj, dst_offset, obj);
@@ -223,10 +250,14 @@ void DcevmSharedGC::update_fields_in_old(oop old_obj, int* cur) {
         }
       }
       dst_offset += size;
-      cur++;
-    } else {
+      cur += 2;
+    } else if (raw < 0) {
       dst_offset += -raw;
       cur++;
+    } else {
+      // init segment: the value is stored later, when the object is moved to its new layout
+      dst_offset += (raw & UpdateInfoLengthMask);
+      cur += 3;
     }
   }
 }

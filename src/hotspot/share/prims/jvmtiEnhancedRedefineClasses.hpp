@@ -32,6 +32,7 @@
 #include "memory/resourceArea.hpp"
 #include "oops/objArrayKlass.hpp"
 #include "oops/objArrayOop.hpp"
+#include "oops/oopHandle.hpp"
 #include "gc/shared/gcVMOperations.hpp"
 #include "../../../java.base/unix/native/include/jni_md.h"
 #include "classfile/classFileParserDCEVM.hpp"
@@ -51,6 +52,18 @@ public:
   static unsigned int sym_hash  (Symbol* const& s) { return (int)(uintptr_t)s; }
   static bool     sym_equals(Symbol* const& a, Symbol* const& b) { return a == b; }
   typedef ResourceHashtable<Symbol*, char, 37, AnyObj::C_HEAP, mtInternal, &sym_hash, &sym_equals> SymbolSet;
+
+  // Initial value of a new reference instance field (String or boxed primitive),
+  // see calculate_instance_update_information. The value is created at the end of
+  // doit_prologue() and kept in an OopHandle, which is a GC root: the full GC adjusts
+  // it before compaction, so the instance update stores the final address.
+  struct NewFieldInitValue {
+    OopHandle      _handle;
+    BasicType      _box_type;   // T_OBJECT for a String constant, primitive type for a boxed value
+    InstanceKlass* _holder;     // String: holder of the constant pool
+    int            _cp_index;   // String: constant pool index of the String constant
+    jlong          _value;      // boxed: raw bits of the primitive value
+  };
 private:
   Array<Method*>* _old_methods;
   Array<Method*>* _new_methods;
@@ -93,6 +106,8 @@ private:
 
   SymbolSet*                  _removed_interfaces;
 
+  GrowableArray<NewFieldInitValue>* _new_field_init_values;
+
   // Performance measurement support. These timers do not cover all
   // the work done for JVM/TI RedefineClasses() but they do cover
   // the heavy lifting.
@@ -130,6 +145,8 @@ private:
   jvmtiError find_class_bytes(InstanceKlass* the_class, const unsigned char **class_bytes, jint *class_byte_count, jboolean *not_changed);
   int calculate_redefinition_flags(InstanceKlass* new_class, Old2NewKlassMap* old_2_new_klass_map);
   void calculate_instance_update_information(Klass* new_version);
+  jvmtiError resolve_new_field_init_values(TRAPS);
+  void release_new_field_init_values();
 
   void rollback();
   static void mark_as_scavengable(nmethod* nm);

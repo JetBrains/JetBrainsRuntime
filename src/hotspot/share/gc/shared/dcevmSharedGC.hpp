@@ -74,12 +74,21 @@ public:
   // ------------------------------------------------------------------
   //  update info flags
   //
-  //  bit 31 : sign bit  (<0 = fill, >0 = copy)
+  //  bit 31 : sign bit  (<0 = fill, >0 = copy or init)
   //  bit 30 : UpdateInfoCompatFlag – copy segment requires per-oop compatibility check
-  //  bits 0-29 : raw byte length of the segment
+  //  bit 29 : UpdateInfoInitFlag – init segment: store a constant into a new
+  //           primitive field; followed by two ints (low, high 32 bits of the value)
+  //           instead of the source offset
+  //  bit 28 : UpdateInfoInitOopFlag – with UpdateInfoInitFlag: store a reference into
+  //           a new field; the two ints are the address of an OopHandle slot (a GC root)
+  //  bits 0-27 : raw byte length of the segment
   // ------------------------------------------------------------------
   static const int UpdateInfoCompatFlag  = 1U << 30;
-  static const int UpdateInfoLengthMask  = ~(1U << 31 | UpdateInfoCompatFlag);
+  static const int UpdateInfoInitFlag    = 1U << 29;
+  static const int UpdateInfoInitOopFlag = 1U << 28;
+  static const int UpdateInfoLengthMask  = ~(1U << 31 | UpdateInfoCompatFlag | UpdateInfoInitFlag | UpdateInfoInitOopFlag);
+  // (raw & UpdateInfoNonCopyMask) == 0 <=> copy segment; a single test for the common case
+  static const int UpdateInfoNonCopyMask = (int)(1U << 31 | UpdateInfoInitFlag);
 
   DcevmSharedGC() {
     _compat_table = new (mtInternal) CompatTable();

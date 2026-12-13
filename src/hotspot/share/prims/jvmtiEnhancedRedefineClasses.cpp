@@ -76,6 +76,10 @@
 
 #ifdef COMPILER2
 #include "opto/c2compiler.hpp"
+
+// Prefix of a static field carrying the initial value of a new instance field,
+// see CalculateFieldUpdates::find_init_marker.
+#define HA_FIELD_INIT_PREFIX "$$ha$fld_init$"
 #endif
 
 //
@@ -96,6 +100,7 @@ VM_EnhancedRedefineClasses::VM_EnhancedRedefineClasses(jint class_count, const j
   _new_classes = nullptr;
   _affected_klasses = nullptr;
   _removed_interfaces = nullptr;
+  _new_field_init_values = nullptr;
   _class_count = class_count;
   _class_defs = class_defs;
   _class_load_kind = class_load_kind;
@@ -167,6 +172,12 @@ bool VM_EnhancedRedefineClasses::doit_prologue() {
   // call chain it is required that the current thread is a Java thread.
   _res = load_new_class_versions(JavaThread::current());
 
+  // Create String / boxed initial values of new fields. This may run Java code,
+  // so do it after all classes are loaded and before the heap is locked.
+  if (_res == JVMTI_ERROR_NONE) {
+    _res = resolve_new_field_init_values(JavaThread::current());
+  }
+
   // prepare GC, lock heap
   _full_gc_count_before = Universe::heap()->total_full_collections(); // force gc lock in next VM_GC_Operation::doit_prologue()
   if (_res == JVMTI_ERROR_NONE && !VM_GC_Operation::doit_prologue()) {
@@ -175,6 +186,7 @@ bool VM_EnhancedRedefineClasses::doit_prologue() {
 
   if (_res != JVMTI_ERROR_NONE) {
     rollback();
+    release_new_field_init_values();
     // TODO free any successfully created classes
     /*for (int i = 0; i < _class_count; i++) {
       if (_new_classes[i] != nullptr) {
@@ -986,6 +998,8 @@ void VM_EnhancedRedefineClasses::doit() {
 void VM_EnhancedRedefineClasses::doit_epilogue() {
   VM_GC_Operation::doit_epilogue();
 
+  release_new_field_init_values();
+
   if (!_new_classes->is_empty() && _vm_class_redefined) {
     ResourceMark rm(JavaThread::current());
     log_trace(redefine, class, obsolete, metadata)("Reinitialize known methods in universe.");
@@ -1682,6 +1696,60 @@ jvmtiError VM_EnhancedRedefineClasses::find_class_bytes(InstanceKlass* the_class
   return JVMTI_ERROR_NONE;
 }
 
+// Create the values of new String / boxed instance fields collected by
+// calculate_instance_update_information. Runs in the Java thread at the end of doit_prologue().
+jvmtiError VM_EnhancedRedefineClasses::resolve_new_field_init_values(TRAPS) {
+  if (_new_field_init_values == nullptr) {
+    return JVMTI_ERROR_NONE;
+  }
+  ResourceMark rm(THREAD);
+  TempNewSymbol value_of_name = SymbolTable::new_symbol("valueOf");
+  for (int i = 0; i < _new_field_init_values->length(); i++) {
+    NewFieldInitValue& v = _new_field_init_values->at(i);
+    oop value = nullptr;
+    if (v._box_type == T_OBJECT) {
+      // the same interned instance as ldc in the constructor
+      value = v._holder->constants()->uncached_string_at(v._cp_index, THREAD);
+    } else {
+      // Use valueOf() to get the cached instances like the boxing in the constructor
+      InstanceKlass* box_klass = vmClasses::box_klass(v._box_type);
+      stringStream ss;
+      ss.print("(%c)L%s;", type2char(v._box_type), box_klass->name()->as_C_string());
+      TempNewSymbol signature = SymbolTable::new_symbol(ss.base());
+      JavaValue result(T_OBJECT);
+      JavaCallArguments args;
+      switch (v._box_type) {
+        case T_LONG:   args.push_long(v._value); break;
+        case T_FLOAT:  args.push_float(jfloat_cast((jint)v._value)); break;
+        case T_DOUBLE: args.push_double(jdouble_cast(v._value)); break;
+        default:       args.push_int((jint)v._value); break;
+      }
+      JavaCalls::call_static(&result, box_klass, value_of_name, signature, &args, THREAD);
+      if (!HAS_PENDING_EXCEPTION) {
+        value = result.get_oop();
+      }
+    }
+    if (HAS_PENDING_EXCEPTION) {
+      Symbol* ex_name = PENDING_EXCEPTION->klass()->name();
+      log_info(redefine, class, load)("failed to create initial value of a new field: %s", ex_name->as_C_string());
+      CLEAR_PENDING_EXCEPTION;
+      return ex_name == vmSymbols::java_lang_OutOfMemoryError() ? JVMTI_ERROR_OUT_OF_MEMORY : JVMTI_ERROR_INTERNAL;
+    }
+    v._handle.replace(value);
+  }
+  return JVMTI_ERROR_NONE;
+}
+
+void VM_EnhancedRedefineClasses::release_new_field_init_values() {
+  if (_new_field_init_values != nullptr) {
+    for (int i = 0; i < _new_field_init_values->length(); i++) {
+      _new_field_init_values->at(i)._handle.release(Universe::vm_global());
+    }
+    delete _new_field_init_values;
+    _new_field_init_values = nullptr;
+  }
+}
+
 // Calculate difference between non static fields of old and new class and store the info into new class:
 //     instanceKlass->store_update_information
 //     instanceKlass->copying_backwards
@@ -1696,6 +1764,10 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
     int _position;
     bool _copying_backwards;
     bool _compat_check;
+    // The last update_info entry is an init segment, its trailing value ints
+    // must not be mistaken for a copy or fill segment when merging.
+    bool _last_is_init;
+    GrowableArray<VM_EnhancedRedefineClasses::NewFieldInitValue>** _init_values;
 
   public:
 
@@ -1707,9 +1779,10 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
       return _compat_check;
     }
 
-    CalculateFieldUpdates(InstanceKlass* old_ik, VM_EnhancedRedefineClasses::SymbolSet* removed_interfaces) :
+    CalculateFieldUpdates(InstanceKlass* old_ik, VM_EnhancedRedefineClasses::SymbolSet* removed_interfaces,
+                          GrowableArray<VM_EnhancedRedefineClasses::NewFieldInitValue>** init_values) :
         _old_ik(old_ik), _removed_interfaces(removed_interfaces), _position(instanceOopDesc::base_offset_in_bytes()),
-        _copying_backwards(false), _compat_check() {
+        _copying_backwards(false), _compat_check(), _last_is_init(false), _init_values(init_values) {
       _update_info.append(_position);
       _update_info.append(0);
     }
@@ -1777,11 +1850,12 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
             fd->set_is_field_modification_watched(old_fd.is_field_modification_watched());
             fd->set_is_field_access_watched(old_fd.is_field_access_watched());
           } else {
-            fill(type2aelembytes(fd->field_type()));
+            // Field type changed, handle it as a new field
+            fill_or_init(fd);
           }
         } else {
-          // New field, fill
-          fill(type2aelembytes(fd->field_type()));
+          // New field, fill with zeros or with a constant provided by the agent
+          fill_or_init(fd);
         }
       } else {
         FieldInfo internal_field = holder->field(fd->index());
@@ -1805,17 +1879,167 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
     }
 
   private:
+    // A new instance field <name> may be initialized in existing instances by a static
+    // field named HA_FIELD_INIT_PREFIX<name>, declared in the new version of the field
+    // holder and carrying a ConstantValue attribute. Agents such as HotswapAgent generate
+    // it from the field initializers found in constructors. Supported fields and markers:
+    //   primitive - marker of the same type      static final int $$ha$fld_init$count = 10;
+    //   String    - String marker                static final String $$ha$fld_init$name = "abc";
+    //   box type  - marker of the primitive type static final int $$ha$fld_init$boxed = 10; (Integer boxed)
+    // Reference values are created at the end of doit_prologue(), see
+    // VM_EnhancedRedefineClasses::resolve_new_field_init_values.
+    static bool find_init_marker(fieldDescriptor* fd, fieldDescriptor* marker) {
+      InstanceKlass* holder = fd->field_holder();
+      Symbol* name = fd->name();
+      const int prefix_len = (int)strlen(HA_FIELD_INIT_PREFIX);
+      const int name_len = name->utf8_length();
+
+      for (JavaFieldStream fs(holder); !fs.done(); fs.next()) {
+        if (!fs.access_flags().is_static() || !fs.field_flags().is_initialized()) {
+          continue;
+        }
+        Symbol* init_name = fs.name();
+        if (init_name->utf8_length() == prefix_len + name_len &&
+            init_name->starts_with(HA_FIELD_INIT_PREFIX) &&
+            memcmp(init_name->bytes() + prefix_len, name->bytes(), name_len) == 0) {
+          *marker = fs.field_descriptor();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Read the ConstantValue of the marker as raw bits of a primitive of the given type.
+    static bool read_primitive_constant(fieldDescriptor* marker, BasicType type, jlong* value) {
+      if (marker->field_type() != type) {
+        return false;
+      }
+      constantTag tag = marker->initial_value_tag();
+      switch (type) {
+        case T_LONG:
+          if (!tag.is_long()) return false;
+          *value = marker->long_initial_value();
+          break;
+        case T_FLOAT:
+          if (!tag.is_float()) return false;
+          *value = (jlong)(julong)(juint)jint_cast(marker->float_initial_value());
+          break;
+        case T_DOUBLE:
+          if (!tag.is_double()) return false;
+          *value = jlong_cast(marker->double_initial_value());
+          break;
+        case T_INT: case T_SHORT: case T_CHAR: case T_BYTE: case T_BOOLEAN:
+          if (!tag.is_int()) return false;
+          *value = (jlong)(julong)(juint)marker->int_initial_value();
+          break;
+        default:
+          return false;
+      }
+      return true;
+    }
+
+    // Primitive type boxed by the class named by the field signature, T_ILLEGAL if none.
+    static BasicType box_type_of(Symbol* sig) {
+      for (int t = T_BOOLEAN; t <= T_LONG; t++) {
+        Symbol* box_name = vmClasses::box_klass((BasicType)t)->name();
+        int name_len = box_name->utf8_length();
+        if (sig->utf8_length() == name_len + 2 && sig->char_at(0) == JVM_SIGNATURE_CLASS &&
+            sig->char_at(name_len + 1) == JVM_SIGNATURE_ENDCLASS &&
+            memcmp(sig->bytes() + 1, box_name->bytes(), name_len) == 0) {
+          return (BasicType)t;
+        }
+      }
+      return T_ILLEGAL;
+    }
+
+    void fill_or_init(fieldDescriptor* fd) {
+      BasicType type = fd->field_type();
+      int size = type2aelembytes(type);
+      fieldDescriptor marker;
+      if (find_init_marker(fd, &marker)) {
+        InstanceKlass* holder = fd->field_holder();
+        jlong value;
+        bool used = false;
+        if (is_java_primitive(type)) {
+          if (read_primitive_constant(&marker, type, &value)) {
+            if (value != 0) {
+              init(size, value);
+            } else {
+              fill(size);
+            }
+            used = true;
+          }
+        } else if (type == T_OBJECT) {
+          VM_EnhancedRedefineClasses::NewFieldInitValue v;
+          v._holder = holder;
+          v._cp_index = 0;
+          v._value = 0;
+          if (fd->signature() == vmSymbols::string_signature()) {
+            if (marker.signature() == vmSymbols::string_signature() && marker.initial_value_tag().is_string()) {
+              v._box_type = T_OBJECT;
+              v._cp_index = marker.initial_value_index();
+              init_oop(v);
+              used = true;
+            }
+          } else {
+            BasicType box_type = box_type_of(fd->signature());
+            if (box_type != T_ILLEGAL && read_primitive_constant(&marker, box_type, &value)) {
+              v._box_type = box_type;
+              v._value = value;
+              init_oop(v);
+              used = true;
+            }
+          }
+        }
+        if (used) {
+          log_debug(redefine, class, load)("New field %s.%s initialized from %s",
+            holder->external_name(), fd->name()->as_C_string(), marker.name()->as_C_string());
+          return;
+        }
+        log_info(redefine, class, load)("Ignoring %s.%s, signature %s does not match field signature %s",
+          holder->external_name(), marker.name()->as_C_string(),
+          marker.signature()->as_C_string(), fd->signature()->as_C_string());
+      }
+      fill(size);
+    }
+
+    void init(int size, jlong value) {
+      _update_info.append(size | DcevmSharedGC::UpdateInfoInitFlag);
+      _update_info.append((int)(juint)(julong)value);
+      _update_info.append((int)(juint)((julong)value >> 32));
+      _position += size;
+      _last_is_init = true;
+    }
+
+    // The value is stored in an OopHandle; update_info holds the address of the handle slot.
+    void init_oop(VM_EnhancedRedefineClasses::NewFieldInitValue& v) {
+      v._handle = OopHandle(Universe::vm_global(), nullptr);
+      if (*_init_values == nullptr) {
+        *_init_values = new (mtInternal) GrowableArray<VM_EnhancedRedefineClasses::NewFieldInitValue>(4, mtInternal);
+      }
+      (*_init_values)->append(v);
+      julong addr = (julong)(uintptr_t)v._handle.ptr_raw();
+      _update_info.append(heapOopSize | DcevmSharedGC::UpdateInfoInitFlag | DcevmSharedGC::UpdateInfoInitOopFlag);
+      _update_info.append((int)(juint)addr);
+      _update_info.append((int)(juint)(addr >> 32));
+      _position += heapOopSize;
+      _last_is_init = true;
+    }
+
     void fill(int size) {
-      if (_update_info.length() > 0 && _update_info.at(_update_info.length() - 1) < 0) {
+      if (!_last_is_init && _update_info.length() > 0 && _update_info.at(_update_info.length() - 1) < 0) {
         (*_update_info.adr_at(_update_info.length() - 1)) -= size;
       } else {
         _update_info.append(-size);
       }
       _position += size;
+      _last_is_init = false;
     }
 
     void copy(int offset, int size, bool needs_compat_check) {
-      if (!needs_compat_check && _update_info.length() >= 2) {
+      bool merge_allowed = !_last_is_init;
+      _last_is_init = false;
+      if (!needs_compat_check && merge_allowed && _update_info.length() >= 2) {
         int last_size = _update_info.at(_update_info.length() - 2);
         int last_offset = _update_info.at(_update_info.length() - 1);
 
@@ -1840,7 +2064,7 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
   InstanceKlass* old_ik = InstanceKlass::cast(new_version->old_version());
 
   //
-  CalculateFieldUpdates cl(old_ik, _removed_interfaces);
+  CalculateFieldUpdates cl(old_ik, _removed_interfaces, &_new_field_init_values);
   ik->do_nonstatic_fields_dcevm(&cl);
 
   GrowableArray<int> result = cl.finish();
@@ -1856,6 +2080,16 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
       int curNum = result.at(i);
       if (curNum < 0) {
         log_trace(redefine, class, obsolete, metadata)("\t%d CLEAN", curNum);
+      } else if (curNum > 0 && (curNum & DcevmSharedGC::UpdateInfoInitOopFlag) != 0) {
+        log_trace(redefine, class, obsolete, metadata)("\t%d INIT with oop handle " PTR_FORMAT,
+          curNum & DcevmSharedGC::UpdateInfoLengthMask,
+          (uintptr_t)(((julong)(juint)result.at(i + 2) << 32) | (julong)(juint)result.at(i + 1)));
+        i += 2;
+      } else if (curNum > 0 && (curNum & DcevmSharedGC::UpdateInfoInitFlag) != 0) {
+        log_trace(redefine, class, obsolete, metadata)("\t%d INIT with " JLONG_FORMAT,
+          curNum & DcevmSharedGC::UpdateInfoLengthMask,
+          (jlong)(((julong)(juint)result.at(i + 2) << 32) | (julong)(juint)result.at(i + 1)));
+        i += 2;
       } else if (curNum > 0) {
         log_trace(redefine, class, obsolete, metadata)("\t%d COPY from %d", curNum, result.at(i + 1));
         i++;
