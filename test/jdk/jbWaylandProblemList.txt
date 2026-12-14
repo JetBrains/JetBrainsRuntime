@@ -1,3 +1,4 @@
+java/awt/event/HierarchyEvent/SpecTest.java JBR-10801 linux-all
 java/awt/event/MouseEvent/AcceptExtraButton/AcceptExtraButton.java JBR-9925 fedora-kde
 java/awt/event/MouseEvent/MenuDragMouseEventAbsoluteCoordsTest/MenuDragMouseEventAbsoluteCoordsTest.java JBR-9561 linux-all
 java/awt/event/MouseEvent/MouseWheelEventAbsoluteCoordsTest/MouseWheelEventAbsoluteCoordsTest.java JBR-9561,JBR-9925 fedora-kde,linux-all
@@ -24,6 +25,7 @@ javax/swing/JEditorPane/JEditorPaneFontFallback.java JBR-8305 linux-all
 javax/swing/JFormattedTextField/bug4741926.java JBR-7530,JBR-9321 linux-all,arch-gnome
 javax/swing/JPasswordField/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
 javax/swing/JSpinner/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
+javax/swing/plaf/basic/BasicGraphicsUtils/8132119/bug8132119.java JBR-9673 fedora-44-kde,fedora-44-gnome
 javax/swing/system/6799345/TestShutdown.java JBR-10801 linux-all
 javax/swing/text/html/8031109/bug8031109.java JBR-10847 ubuntu-22.04-aarch64,ubuntu-22.04-x64,ubuntu-24.04-aarch64,ubuntu-24.04-x64
 javax/swing/text/View/8015853/bug8015853.java JBR-9561 linux-all
