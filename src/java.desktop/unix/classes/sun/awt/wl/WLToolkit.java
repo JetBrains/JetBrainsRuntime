@@ -168,7 +168,7 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
         ENABLE_NATIVE_IM_SUPPORT = obtainWhetherToEnableNativeIMSupport();
         // Same for these ones
         ENABLE_PINCH_AS_CTRL_WHEEL = Boolean.getBoolean("sun.awt.wl.PinchAsCtrlWheel");
-        ENABLE_KINETIC_SCROLLING = Boolean.getBoolean("sun.awt.wl.KineticScrolling");
+        ENABLE_KINETIC_SCROLLING = Boolean.parseBoolean(System.getProperty("sun.awt.wl.KineticScrolling", "true"));
 
         if (!GraphicsEnvironment.isHeadless()) {
             initLibwaylandLogging();
