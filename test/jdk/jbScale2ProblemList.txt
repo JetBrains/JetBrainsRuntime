@@ -36,7 +36,7 @@ java/awt/Focus/NonFocusableBlockedOwnerTest/NonFocusableBlockedOwnerTest.java 71
 java/awt/Focus/NonFocusableWindowTest/NonfocusableOwnerTest.java JBR-7299,JBR-8728,JBR-10788 linux-all,windows-all,windows-aarch64
 java/awt/grab/EmbeddedFrameTest1/EmbeddedFrameTest1.java 7080150,JBR-4880,8253184,JBR-8725 macosx-all,windows-all,ubuntu-22.04-x64,ubuntu-22.04-aarch64
 java/awt/Graphics/LineClipTest.java JBR-9386 linux-all
-java/awt/Graphics/NativeWin32Clear.java JBR-8730 windows-all
+java/awt/Graphics/NativeWin32Clear.java JBR-8689,JBR-8730 linux-all,windows-all
 java/awt/GridLayout/ChangeGridSize/ChangeGridSize.java 8238720,8322653,JBR-5071 windows-all,macosx-all,linux-all
 java/awt/GridLayout/ComponentPreferredSize/ComponentPreferredSize.java 8238720,8322653,JBR-5071 windows-all,macosx-all,linux-all
 java/awt/Label/ContainerValidateTest.java JBR-8741 windows-aarch64,windows-10.0
@@ -74,6 +74,7 @@ javax/swing/JComboBox/8041909/ActionListenerExceptionTest.java JBR-9732 windows-
 javax/swing/JFileChooser/JFileChooserSetLocationTest.java JBR-8098 linux-all,windows-all
 javax/swing/JInternalFrame/4202966/IntFrameCoord.java JBR-9006 window-all
 javax/swing/JInternalFrame/bug4215380.java JBR-9006 windows-all
+javax/swing/JInternalFrame/Ctrli.java JBR-9362 windows-all
 javax/swing/JMenu/bug4342646.java JBR-8727 linux-all,windows-all
 javax/swing/JPopupMenu/6580930/bug6580930.java JBR-5071 ubuntu-22.04-x64,ubuntu-22.04-aarch64
 javax/swing/JTable/JTableRightOrientationTest.java JBR-8102 linux-all,windows-all

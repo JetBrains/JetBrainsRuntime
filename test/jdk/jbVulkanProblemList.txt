@@ -1,5 +1,6 @@
+java/awt/event/HierarchyEvent/SpecTest.java JBR-10801 linux-all
 java/awt/event/MouseEvent/AcceptExtraButton/AcceptExtraButton.java JBR-9925 fedora-kde
-java/awt/event/MouseEvent/MenuDragMouseEventAbsoluteCoordsTest/MenuDragMouseEventAbsoluteCoordsTest.java JBR-9561 linux-all
+java/awt/event/MouseEvent/MenuDragMouseEventAbsoluteCoordsTest/MenuDragMouseEventAbsoluteCoordsTest.java JBR-9100,JBR-9561 linux-all
 java/awt/event/MouseEvent/MouseWheelEventAbsoluteCoordsTest/MouseWheelEventAbsoluteCoordsTest.java JBR-9561,JBR-9925 fedora-kde,linux-all
 java/awt/font/Emoji/ComplexEmoji.java JBR-9701 fedora-gnome,fedora-kde
 java/awt/font/Emoji/EmojiVariation.java JBR-9806 fedora-gnome,fedora-kde
@@ -33,3 +34,4 @@ javax/swing/text/View/8015853/bug8015853.java JBR-9561 linux-all
 javax/swing/text/Utilities/bug7045593.java JBR-9561 linux-all
 
 jb/java/awt/wayland/vulkan/ClipRenderTest.java JBR-10160 linux-all
+jb/java/awt/wayland/vulkan/VulkanColorGlyphTest.java JBR-10955 fedora-44-kde,fedora-44-gnome

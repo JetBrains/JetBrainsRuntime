@@ -390,7 +390,7 @@ sun/java2d/OpenGL/ScaleParamsOOB.java#id0 8377908 linux-all
 sun/java2d/OpenGL/ScaleParamsOOB.java#id1 JBR-9529 macosx-all
 
 java/awt/Graphics/GDIResourceExhaustionTest.java JBR-8719 linux-5.18.2-arch1-1
-java/awt/Graphics/NativeWin32Clear.java JBR-8689 linux-aarch64,linux-5.18.2-arch1-1
+java/awt/Graphics/NativeWin32Clear.java JBR-8689 linux-all
 java/awt/Graphics/XORPaint.java#id1 JBR-8642 macosx-aarch64
 java/awt/Graphics/XORPaint.java#id2 JBR-9348 fedora-42-plasma,fedora-42-kde,fedora-43-plasma,fedora-43-kde
 java/awt/Graphics2D/CopyAreaOOB.java JBR-5354,JBR-9206 macosx-all,windows-all,fedora-kde
@@ -892,7 +892,7 @@ java/net/URL/EarlyOrDelayedParsing.java JBR-9829 fedora-kde,fedora-gnome
 
 # jdk_nio
 
-java/nio/channels/AsyncCloseAndInterrupt.java 8368290 macosx-26.0
+java/nio/channels/AsyncCloseAndInterrupt.java 8368290 macosx-aarch64
 java/nio/channels/AsynchronousSocketChannel/StressLoopback.java JBR-8817 windows-aarch64
 java/nio/channels/DatagramChannel/AdaptorMulticasting.java      8144003,JBR-8455,JBR-8456,8308807,JBR-9219 macosx-all,aix-ppc64,fedora-kde
 java/nio/channels/DatagramChannel/BasicMulticastTests.java      8144003 macosx-all
@@ -966,6 +966,7 @@ com/sun/security/sasl/gsskerb/ConfSecurityLayer.java            8039280 generic-
 com/sun/security/sasl/gsskerb/NoSecurityLayer.java              8039280 generic-all
 javax/security/auth/kerberos/KerberosHashEqualsTest.java        8039280 generic-all
 javax/security/auth/kerberos/KerberosTixDateTest.java           8039280 generic-all
+sun/security/pkcs12/KeytoolOpensslInteropTest.java#GenerateOpensslPKCS12 8380389 generic-all
 sun/security/provider/PolicyFile/GrantAllPermToExtWhenNoPolicy.java 8039280 generic-all
 sun/security/provider/PolicyParser/ExtDirsChange.java           8039280 generic-all
 sun/security/provider/PolicyParser/PrincipalExpansionError.java 8039280 generic-all
@@ -1113,6 +1114,7 @@ javax/swing/JPopupMenu/6515446/bug6515446.java JBR-6531 linux-all
 javax/swing/JPopupMenu/6544309/bug6544309.java JBR-6532 windows-all,linux-all
 javax/swing/JPopupMenu/8173739/TestPopupMenu.java JBR-6959 linux-aarch64
 javax/swing/JPopupMenu/SetInvokerJPopupMenuTest.java JBR-6021 linux-all
+javax/swing/JProgressBar/TestJProgressBarHighlightColor.java JBR-9199 fedora-42-kde,fedora-43-kde,fedora-44-kde
 javax/swing/JRadioButton/8033699/bug8033699.java JBR-9511 windows-10.0
 javax/swing/JRadioButton/8075609/bug8075609.java 8266085 windows-all
 javax/swing/JRadioButton/ButtonGroupFocus/ButtonGroupFocusTest.java 8266085 windows-all
@@ -1174,6 +1176,7 @@ javax/swing/JComboBox/4523758/bug4523758.java 8253184 windows-all
 javax/swing/JComboBox/8032878/bug8032878.java JBR-5210 windows-all
 javax/swing/JComboBox/8057893/bug8057893.java JBR-6751 windows-all
 javax/swing/JComboBox/8072767/bug8072767.java JBR-5540 windows-all
+javax/swing/JComboBox/8136998/bug8136998.java JBR-10961 windows-all
 javax/swing/JComboBox/8182031/ComboPopupTest.java 8253184 windows-all
 javax/swing/JInternalFrame/6288609/TestJInternalFrameDispose.java JBR-788 windows-all,linux-all
 javax/swing/JInternalFrame/6647340/bug6647340.java 8253184 windows-all
