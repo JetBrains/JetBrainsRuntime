@@ -1795,21 +1795,26 @@ public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
             updateGeometry(g -> g.withSurfaceSize(newSurfaceWidth, newSurfaceHeight), GeometryUpdateReason.CONFIGURE_COMPOSITOR_CHOSEN);
         }
 
-        if (!wlSurface.hasSurfaceData()) {
+        boolean firstConfigure = !wlSurface.hasSurfaceData();
+        if (firstConfigure) {
             wlSurface.associateWithSurfaceData(surfaceData);
         }
 
         shadow.notifyConfigured(active, maximized, fullscreen);
 
-        if (clientDecidesDimension || isWlPopup) {
+        if (clientDecidesDimension || isWlPopup || firstConfigure) {
             // In case this is the first 'configure' after setVisible(true), we
             // need to post the initial paint event for the window to appear on
-            // the screen. In the other case, this paint event is posted
-            // by updateGeometry() above.
-
-            // Popups have their initial size communicated to Wayland even before they are shown,
-            // so it is highly likely that they won't get the initial paint event because of
-            // the size change from updateGeometry() above.
+            // the screen.
+            //
+            // Relying on `updateGeometry()` for the first paint is not enough (see JBR-10731) -
+            // it misses two cases: (1) the configured size was rejected because of a pending resize,
+            // and (2) when it equals the current size. This is fixed by explicitly checking `firstConfigure`.
+            // If `updateGeometry()` also posts the paint, this one simply coalesces with it.
+            //
+            // On later configures, the paint comes from `updateGeometry()` except in cases where the compositor
+            // leaves the size to be decided by the client (which is covered by `clientDecidesDimension`).
+            // Popups are repainted on every configure.
             final WLGeometry geometry = this.getGeometry();
             repaintPeer(new Rectangle(0, 0, geometry.javaWidth(), geometry.javaHeight()));
         }
