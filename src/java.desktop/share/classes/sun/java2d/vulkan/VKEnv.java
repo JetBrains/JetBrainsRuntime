@@ -32,7 +32,6 @@ import java.awt.Toolkit;
 import java.security.AccessController;
 import java.security.PrivilegedAction;
 import java.util.Arrays;
-import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -49,6 +48,7 @@ public final class VKEnv {
         private static final boolean forceVulkan = "force".equalsIgnoreCase(vulkanProperty);
         private static final boolean vulkan = forceVulkan || "true".equalsIgnoreCase(vulkanProperty);
         private static final boolean verbose = "True".equals(vulkanProperty) || "Force".equals(vulkanProperty);
+        private static final boolean enableUnsupportedDevices = "true".equalsIgnoreCase(System.getProperty("sun.java2d.vulkan.enableUnsupportedDevices", ""));
 
         @SuppressWarnings("removal")
         private static final boolean accelsd = vulkan && "true".equalsIgnoreCase(AccessController.doPrivileged(
@@ -102,40 +102,44 @@ public final class VKEnv {
         if (Options.vulkan) {
             try {
                 devices = initNative(getPlatformData.get());
-                if (devices != null) {
-                    newState = ENABLED;
-                    if (Options.accelsd) newState |= ACCELSD_BIT;
-                    if (Options.deviceNumber >= 0 && Options.deviceNumber < devices.length) {
-                        defaultDevice = devices[Options.deviceNumber];
-                    } else {
-                        if (Options.deviceNumber != -1 && log.isLoggable(PlatformLogger.Level.WARNING)) {
-                            log.warning("Invalid deviceNumber provided: " + Options.deviceNumber + ", using auto-selection instead.");
-                        }
-                        // First, try to pick the first hw device that is also presentable.
-                        // If none, pick the first hw device (presentation will be disabled).
-                        // If none are hw at all, disable Vulkan.
-                        List<VKGPU> hwDevices = Arrays.stream(devices).filter(device -> {
-                            VKGPU.Type type = device.getType();
-                            return type == VKGPU.Type.DISCRETE_GPU || type == VKGPU.Type.INTEGRATED_GPU;
-                        }).toList();
-                        defaultDevice = hwDevices.stream().filter(VKGPU::isPresentable).findFirst().orElse(null);
-                        if (defaultDevice == null) {
-                            defaultDevice = hwDevices.stream().findFirst().orElse(null);
-                        }
-                        if (defaultDevice == null) {
-                            throw new VKInitializationException("No auto-selectable device found, provide -Dsun.java2d.vulkan.deviceNumber to force selecting a device.");
-                        }
-                    }
-                    // Check whether presentation is supported.
-                    // Only use the default device's present bit, otherwise windows would silently use another device.
-                    if (defaultDevice.isPresentable()) {
-                        newState |= PRESENT_BIT;
-                    }
-
-                    VKBlitLoops.register();
-                    VKMaskFill.register();
-                    VKMaskBlit.register();
+                if (devices == null) {
+                    throw new VKInitializationException("Vulkan initialization failed, run with J2D_TRACE_LEVEL=2 for details.");
                 }
+                if (!Options.enableUnsupportedDevices) {
+                    // Remove unsupported devices from the device list.
+                    devices = Arrays.stream(devices).filter(device -> {
+                        VKGPU.Type type = device.getType();
+                        // Only HW devices are supported.
+                        return type == VKGPU.Type.DISCRETE_GPU || type == VKGPU.Type.INTEGRATED_GPU;
+                    }).toArray(VKGPU[]::new);
+                    if (devices.length == 0) {
+                        devices = null;
+                        throw new VKInitializationException("No supported Vulkan devices found, disabling Vulkan. " +
+                                "Provide -Dsun.java2d.vulkan.enableUnsupportedDevices=true to show unsupported devices (only use this for testing!).");
+                    }
+                }
+                newState = ENABLED;
+                if (Options.accelsd) newState |= ACCELSD_BIT;
+
+                if (Options.deviceNumber >= 0 && Options.deviceNumber < devices.length) {
+                    defaultDevice = devices[Options.deviceNumber];
+                } else {
+                    if (Options.deviceNumber != -1 && log.isLoggable(PlatformLogger.Level.WARNING)) {
+                        log.warning("Invalid deviceNumber provided: " + Options.deviceNumber + ", using auto-selection instead.");
+                    }
+                    // Try to pick the first presentable device.
+                    // If none, pick the first device.
+                    defaultDevice = Arrays.stream(devices).filter(VKGPU::isPresentable).findFirst().orElse(devices[0]);
+                }
+                // Check whether presentation is supported.
+                // Only use the default device's present bit, otherwise windows would silently use another device.
+                if (defaultDevice.isPresentable()) {
+                    newState |= PRESENT_BIT;
+                }
+
+                VKBlitLoops.register();
+                VKMaskFill.register();
+                VKMaskBlit.register();
             } catch (UnsatisfiedLinkError | VKInitializationException e) {
                 newState = DISABLED;
                 if (Options.verbose) {
