@@ -41,6 +41,7 @@
 #include "logging/logStream.hpp"
 #include "memory/metadataFactory.hpp"
 #include "memory/resourceArea.hpp"
+#include "memory/universe.hpp"
 #include "oops/fieldStreams.hpp"
 #include "oops/fieldStreams.inline.hpp"
 #include "oops/oop.inline.hpp"
@@ -57,6 +58,7 @@
 #include "runtime/javaCalls.hpp"
 #include "runtime/jniHandles.inline.hpp"
 #include "runtime/relocator.hpp"
+#include "runtime/signature.hpp"
 #include "runtime/fieldDescriptor.hpp"
 #include "runtime/fieldDescriptor.inline.hpp"
 #include "utilities/bitMap.inline.hpp"
@@ -76,11 +78,11 @@
 
 #ifdef COMPILER2
 #include "opto/c2compiler.hpp"
+#endif
 
 // Prefix of a static field carrying the initial value of a new instance field,
 // see CalculateFieldUpdates::find_init_marker.
 #define HA_FIELD_INIT_PREFIX "$$ha$fld_init$"
-#endif
 
 //
 // Create new instance of enhanced class redefiner.
@@ -1696,7 +1698,65 @@ jvmtiError VM_EnhancedRedefineClasses::find_class_bytes(InstanceKlass* the_class
   return JVMTI_ERROR_NONE;
 }
 
-// Create the values of new String / boxed instance fields collected by
+// Enum constant named by the String constant v._cp_index, of the enum type of the new field.
+// Returns null if there is no such constant.
+oop VM_EnhancedRedefineClasses::resolve_enum_init_value(NewFieldInitValue& v, TRAPS) {
+  Symbol* const_name = v._holder->constants()->unresolved_string_at(v._cp_index);
+  Handle loader(THREAD, v._holder->class_loader());
+  // the same class as getstatic in the constructor would resolve
+  Klass* k = SystemDictionary::resolve_or_fail(v._field_sig, loader, true, CHECK_NULL);
+  // Dictionary::find_class returns the old version while a class is being redefined.
+  // If the enum is redefined by this operation, the old version holds the constants
+  // until doit() copies them to the new version, see FieldCopier.
+  assert(!k->is_redefining(), "must be the old version");
+  if (!k->is_instance_klass()) {
+    return nullptr;
+  }
+  InstanceKlass* ik = InstanceKlass::cast(k);
+  fieldDescriptor fd;
+  if (!ik->find_local_field(const_name, v._field_sig, &fd) || !fd.is_static() ||
+      (fd.access_flags().as_unsigned_short() & JVM_ACC_ENUM) == 0) {
+    log_info(redefine, class, load)("%s is not an enum constant of %s",
+      const_name->as_C_string(), ik->external_name());
+    return nullptr;
+  }
+  // Like getstatic in the constructor. If the enum is redefined by this operation, this
+  // initializes the old version; doit() transfers the init state and the constants.
+  ik->initialize(CHECK_NULL);
+  return ik->java_mirror()->obj_field(fd.offset());
+}
+
+// Class literal: mirror of the class named by the String constant v._cp_index, resolved
+// by the loader of the field holder. Accepts a binary name ("a.b.C" or "a/b/C"), an array
+// descriptor ("[I", "[La.b.C;") or a primitive type name ("int", "void").
+oop VM_EnhancedRedefineClasses::resolve_class_init_value(NewFieldInitValue& v, TRAPS) {
+  Symbol* name = v._holder->constants()->unresolved_string_at(v._cp_index);
+  for (int t = T_BOOLEAN; t <= T_VOID; t++) {
+    if ((is_java_primitive((BasicType)t) || t == T_VOID) && name->equals(type2name_tab[t])) {
+      return Universe::java_mirror((BasicType)t);
+    }
+  }
+  ResourceMark rm(THREAD);
+  char* internal_name = name->as_C_string();
+  for (char* p = internal_name; *p != '\0'; p++) {
+    if (*p == '.') {
+      *p = '/';
+    }
+  }
+  TempNewSymbol class_name = SymbolTable::new_symbol(internal_name);
+  bool is_array = Signature::is_array(class_name);
+  if (class_name->utf8_length() == 0 ||
+      (!is_array && (strchr(internal_name, '[') != nullptr || strchr(internal_name, ';') != nullptr))) {
+    log_info(redefine, class, load)("invalid class name %s", name->as_C_string());
+    return nullptr;
+  }
+  Handle loader(THREAD, v._holder->class_loader());
+  Klass* k = SystemDictionary::resolve_or_fail(class_name, loader, true, CHECK_NULL);
+  // A class redefined by this operation gets a new mirror, see FieldCopier.
+  return k->newest_version()->java_mirror();
+}
+
+// Create the values of new reference instance fields collected by
 // calculate_instance_update_information. Runs in the Java thread at the end of doit_prologue().
 jvmtiError VM_EnhancedRedefineClasses::resolve_new_field_init_values(TRAPS) {
   if (_new_field_init_values == nullptr) {
@@ -1707,33 +1767,53 @@ jvmtiError VM_EnhancedRedefineClasses::resolve_new_field_init_values(TRAPS) {
   for (int i = 0; i < _new_field_init_values->length(); i++) {
     NewFieldInitValue& v = _new_field_init_values->at(i);
     oop value = nullptr;
-    if (v._box_type == T_OBJECT) {
-      // the same interned instance as ldc in the constructor
-      value = v._holder->constants()->uncached_string_at(v._cp_index, THREAD);
-    } else {
-      // Use valueOf() to get the cached instances like the boxing in the constructor
-      InstanceKlass* box_klass = vmClasses::box_klass(v._box_type);
-      stringStream ss;
-      ss.print("(%c)L%s;", type2char(v._box_type), box_klass->name()->as_C_string());
-      TempNewSymbol signature = SymbolTable::new_symbol(ss.base());
-      JavaValue result(T_OBJECT);
-      JavaCallArguments args;
-      switch (v._box_type) {
-        case T_LONG:   args.push_long(v._value); break;
-        case T_FLOAT:  args.push_float(jfloat_cast((jint)v._value)); break;
-        case T_DOUBLE: args.push_double(jdouble_cast(v._value)); break;
-        default:       args.push_int((jint)v._value); break;
+    switch (v._kind) {
+      case InitString:
+        // the same interned instance as ldc in the constructor
+        value = v._holder->constants()->uncached_string_at(v._cp_index, THREAD);
+        break;
+      case InitBox: {
+        // Use valueOf() to get the cached instances like the boxing in the constructor
+        InstanceKlass* box_klass = vmClasses::box_klass(v._box_type);
+        stringStream ss;
+        ss.print("(%c)L%s;", type2char(v._box_type), box_klass->name()->as_C_string());
+        TempNewSymbol signature = SymbolTable::new_symbol(ss.base());
+        JavaValue result(T_OBJECT);
+        JavaCallArguments args;
+        switch (v._box_type) {
+          case T_LONG:   args.push_long(v._value); break;
+          case T_FLOAT:  args.push_float(jfloat_cast((jint)v._value)); break;
+          case T_DOUBLE: args.push_double(jdouble_cast(v._value)); break;
+          default:       args.push_int((jint)v._value); break;
+        }
+        JavaCalls::call_static(&result, box_klass, value_of_name, signature, &args, THREAD);
+        if (!HAS_PENDING_EXCEPTION) {
+          value = result.get_oop();
+        }
+        break;
       }
-      JavaCalls::call_static(&result, box_klass, value_of_name, signature, &args, THREAD);
-      if (!HAS_PENDING_EXCEPTION) {
-        value = result.get_oop();
-      }
+      case InitEnum:
+        value = resolve_enum_init_value(v, THREAD);
+        break;
+      case InitClass:
+        value = resolve_class_init_value(v, THREAD);
+        break;
+      default:
+        ShouldNotReachHere();
     }
     if (HAS_PENDING_EXCEPTION) {
       Symbol* ex_name = PENDING_EXCEPTION->klass()->name();
       log_info(redefine, class, load)("failed to create initial value of a new field: %s", ex_name->as_C_string());
       CLEAR_PENDING_EXCEPTION;
-      return ex_name == vmSymbols::java_lang_OutOfMemoryError() ? JVMTI_ERROR_OUT_OF_MEMORY : JVMTI_ERROR_INTERNAL;
+      if (ex_name == vmSymbols::java_lang_OutOfMemoryError()) {
+        return JVMTI_ERROR_OUT_OF_MEMORY;
+      }
+      if (v._kind == InitString || v._kind == InitBox) {
+        return JVMTI_ERROR_INTERNAL;
+      }
+      // Enum / class not found or failed to initialize: leave the field null,
+      // as if no initial value was given.
+      value = nullptr;
     }
     v._handle.replace(value);
   }
@@ -1883,9 +1963,17 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
     // field named HA_FIELD_INIT_PREFIX<name>, declared in the new version of the field
     // holder and carrying a ConstantValue attribute. Agents such as HotswapAgent generate
     // it from the field initializers found in constructors. Supported fields and markers:
-    //   primitive - marker of the same type      static final int $$ha$fld_init$count = 10;
-    //   String    - String marker                static final String $$ha$fld_init$name = "abc";
-    //   box type  - marker of the primitive type static final int $$ha$fld_init$boxed = 10; (Integer boxed)
+    //   primitive  - marker of the same type      static final int $$ha$fld_init$count = 10;
+    //   String     - String marker                static final String $$ha$fld_init$name = "abc";
+    //   box type   - marker of the primitive type static final int $$ha$fld_init$boxed = 10; (Integer boxed)
+    //   supertype of String (Object, CharSequence, Comparable, Serializable, Constable, ConstantDesc)
+    //              - String marker, the field gets the String
+    //   supertype of a box type (Object, Number, Comparable, Serializable, Constable, ConstantDesc)
+    //              - marker of the primitive type, the field gets the box of the marker type
+    //   Class      - String marker with the class name   static final String $$ha$fld_init$type = "a.b.C";
+    //                (also an array descriptor "[I" or a primitive type name "int")
+    //   enum       - String marker with the constant name static final String $$ha$fld_init$color = "RED";
+    //                (the field type itself must be the enum, any other reference type is taken as enum)
     // Reference values are created at the end of doit_prologue(), see
     // VM_EnhancedRedefineClasses::resolve_new_field_init_values.
     static bool find_init_marker(fieldDescriptor* fd, fieldDescriptor* marker) {
@@ -1938,18 +2026,39 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
       return true;
     }
 
-    // Primitive type boxed by the class named by the field signature, T_ILLEGAL if none.
-    static BasicType box_type_of(Symbol* sig) {
-      for (int t = T_BOOLEAN; t <= T_LONG; t++) {
-        Symbol* box_name = vmClasses::box_klass((BasicType)t)->name();
-        int name_len = box_name->utf8_length();
-        if (sig->utf8_length() == name_len + 2 && sig->char_at(0) == JVM_SIGNATURE_CLASS &&
-            sig->char_at(name_len + 1) == JVM_SIGNATURE_ENDCLASS &&
-            memcmp(sig->bytes() + 1, box_name->bytes(), name_len) == 0) {
-          return (BasicType)t;
-        }
+    // A String constant is assignable to a field of this signature.
+    static bool is_string_assignable_to(Symbol* sig) {
+      return sig == vmSymbols::string_signature() ||
+             sig == vmSymbols::object_signature() ||
+             sig->equals("Ljava/lang/CharSequence;") ||
+             sig->equals("Ljava/lang/Comparable;") ||
+             sig->equals("Ljava/io/Serializable;") ||
+             sig->equals("Ljava/lang/constant/Constable;") ||
+             sig->equals("Ljava/lang/constant/ConstantDesc;");
+    }
+
+    // The box of the primitive type is assignable to a field of this signature.
+    static bool is_box_assignable_to(BasicType type, Symbol* sig) {
+      Symbol* box_name = vmClasses::box_klass(type)->name();
+      int name_len = box_name->utf8_length();
+      if (sig->utf8_length() == name_len + 2 && sig->char_at(0) == JVM_SIGNATURE_CLASS &&
+          sig->char_at(name_len + 1) == JVM_SIGNATURE_ENDCLASS &&
+          memcmp(sig->bytes() + 1, box_name->bytes(), name_len) == 0) {
+        return true;
       }
-      return T_ILLEGAL;
+      if (sig == vmSymbols::object_signature() ||
+          sig->equals("Ljava/lang/Comparable;") ||
+          sig->equals("Ljava/io/Serializable;") ||
+          sig->equals("Ljava/lang/constant/Constable;")) {
+        return true;
+      }
+      if (sig->equals("Ljava/lang/Number;")) {
+        return type != T_BOOLEAN && type != T_CHAR;
+      }
+      if (sig->equals("Ljava/lang/constant/ConstantDesc;")) {
+        return type == T_INT || type == T_LONG || type == T_FLOAT || type == T_DOUBLE;
+      }
+      return false;
     }
 
     void fill_or_init(fieldDescriptor* fd) {
@@ -1970,25 +2079,33 @@ void VM_EnhancedRedefineClasses::calculate_instance_update_information(Klass* ne
             used = true;
           }
         } else if (type == T_OBJECT) {
+          Symbol* sig = fd->signature();
+          BasicType marker_type = marker.field_type();
           VM_EnhancedRedefineClasses::NewFieldInitValue v;
           v._holder = holder;
+          v._box_type = T_ILLEGAL;
           v._cp_index = 0;
           v._value = 0;
-          if (fd->signature() == vmSymbols::string_signature()) {
-            if (marker.signature() == vmSymbols::string_signature() && marker.initial_value_tag().is_string()) {
-              v._box_type = T_OBJECT;
-              v._cp_index = marker.initial_value_index();
-              init_oop(v);
-              used = true;
+          v._field_sig = sig;
+          if (marker.signature() == vmSymbols::string_signature() && marker.initial_value_tag().is_string()) {
+            v._cp_index = marker.initial_value_index();
+            if (is_string_assignable_to(sig)) {
+              v._kind = VM_EnhancedRedefineClasses::InitString;
+            } else if (sig == vmSymbols::class_signature()) {
+              v._kind = VM_EnhancedRedefineClasses::InitClass;
+            } else {
+              // verified in resolve_enum_init_value, the field stays null if it is not an enum constant
+              v._kind = VM_EnhancedRedefineClasses::InitEnum;
             }
-          } else {
-            BasicType box_type = box_type_of(fd->signature());
-            if (box_type != T_ILLEGAL && read_primitive_constant(&marker, box_type, &value)) {
-              v._box_type = box_type;
-              v._value = value;
-              init_oop(v);
-              used = true;
-            }
+            init_oop(v);
+            used = true;
+          } else if (is_java_primitive(marker_type) && is_box_assignable_to(marker_type, sig) &&
+                     read_primitive_constant(&marker, marker_type, &value)) {
+            v._kind = VM_EnhancedRedefineClasses::InitBox;
+            v._box_type = marker_type;
+            v._value = value;
+            init_oop(v);
+            used = true;
           }
         }
         if (used) {

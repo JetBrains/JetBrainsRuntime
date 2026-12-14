@@ -53,16 +53,25 @@ public:
   static bool     sym_equals(Symbol* const& a, Symbol* const& b) { return a == b; }
   typedef ResourceHashtable<Symbol*, char, 37, AnyObj::C_HEAP, mtInternal, &sym_hash, &sym_equals> SymbolSet;
 
-  // Initial value of a new reference instance field (String or boxed primitive),
-  // see calculate_instance_update_information. The value is created at the end of
-  // doit_prologue() and kept in an OopHandle, which is a GC root: the full GC adjusts
-  // it before compaction, so the instance update stores the final address.
+  // Initial value of a new reference instance field (String, boxed primitive, enum
+  // constant or class literal), see calculate_instance_update_information. The value is
+  // created at the end of doit_prologue() and kept in an OopHandle, which is a GC root:
+  // the full GC adjusts it before compaction, so the instance update stores the final address.
+  // All existing instances share the one value, so only immutable values are supported.
+  enum NewFieldInitKind {
+    InitString,     // String constant
+    InitBox,        // boxed primitive constant
+    InitEnum,       // enum constant, named by the String constant
+    InitClass       // class literal, the class named by the String constant
+  };
   struct NewFieldInitValue {
-    OopHandle      _handle;
-    BasicType      _box_type;   // T_OBJECT for a String constant, primitive type for a boxed value
-    InstanceKlass* _holder;     // String: holder of the constant pool
-    int            _cp_index;   // String: constant pool index of the String constant
-    jlong          _value;      // boxed: raw bits of the primitive value
+    OopHandle        _handle;
+    NewFieldInitKind _kind;
+    BasicType        _box_type;  // InitBox: the boxed primitive type
+    InstanceKlass*   _holder;    // holder of the new field and of the constant pool
+    int              _cp_index;  // InitString, InitEnum, InitClass: constant pool index of the String constant
+    jlong            _value;     // InitBox: raw bits of the primitive value
+    Symbol*          _field_sig; // signature of the new field
   };
 private:
   Array<Method*>* _old_methods;
@@ -146,6 +155,8 @@ private:
   int calculate_redefinition_flags(InstanceKlass* new_class, Old2NewKlassMap* old_2_new_klass_map);
   void calculate_instance_update_information(Klass* new_version);
   jvmtiError resolve_new_field_init_values(TRAPS);
+  static oop resolve_enum_init_value(NewFieldInitValue& v, TRAPS);
+  static oop resolve_class_init_value(NewFieldInitValue& v, TRAPS);
   void release_new_field_init_values();
 
   void rollback();
