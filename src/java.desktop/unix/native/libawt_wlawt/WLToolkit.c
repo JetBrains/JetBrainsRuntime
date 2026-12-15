@@ -801,9 +801,15 @@ registry_global(void *data, struct wl_registry *wl_registry,
         if (env != NULL
             && ((*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)
                 || (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID))) {
-            // Version 3 is needed for hold gestures
+#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
+            // Hold gestures are needed for kinetic scrolling
             const uint32_t versionToBind =
-                (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID) ? 3 : 1;
+                (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID)
+                    ? ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION : 1;
+#else
+            // The protocol XML used at build time has no hold gestures; binding a newer version would be a client error
+            const uint32_t versionToBind = 1;
+#endif
             pointer_gestures = wl_registry_bind(
                 wl_registry, name, &zwp_pointer_gestures_v1_interface, MIN(versionToBind, version));
         }
