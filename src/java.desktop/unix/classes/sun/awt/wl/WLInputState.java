@@ -387,10 +387,10 @@ record WLInputState(WLPointerEvent eventWithSurface,
     /**
      * Which peer mouse pointer events should be delivered to, if any.
      *
-     * @return WLComponentPeer instance corresponding to the Wayland surface that
+     * @return WLWindowPeer instance corresponding to the Wayland surface that
      *         received pointer-related events the last
      */
-    public WLComponentPeer peerForPointerEvents() {
+    public WLWindowPeer peerForPointerEvents() {
         return eventWithSurface != null
                 ? WLToolkit.peerFromSurface(eventWithSurface.getSurface())
                 : null;

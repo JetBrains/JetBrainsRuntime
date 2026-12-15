@@ -820,7 +820,10 @@ public class WLWindowPeer extends WLComponentPeer implements SurfacePixelGrabber
     public void removeDropTarget(DropTarget dt) {
     }
 
-    @Override
+    /**
+     * Creates and posts mouse events based on the given WLPointerEvent received from Wayland,
+     * the freshly updated WLInputState, and the previous WLInputState.
+     */
     final void dispatchPointerEventInContext(final WLPointerEvent e, final WLInputState newInputState) {
         final int x = newInputState.getPointerX();
         final int y = newInputState.getPointerY();

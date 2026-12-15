@@ -530,7 +530,7 @@ public class WLToolkit extends UNIXToolkit implements Runnable, ToolkitAPI {
             }
         }
 
-        final WLComponentPeer peer = newInputState.peerForPointerEvents();
+        final WLWindowPeer peer = newInputState.peerForPointerEvents();
         if (peer == null) {
             // We don't know whom to notify of the event; may happen when
             // the surface has recently disappeared, in which case

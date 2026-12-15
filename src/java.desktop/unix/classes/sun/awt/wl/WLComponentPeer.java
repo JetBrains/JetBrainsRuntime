@@ -90,7 +90,7 @@ import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-public abstract class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
+public class WLComponentPeer implements ComponentPeer, WLSurfaceSizeListener {
     protected static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLComponentPeer");
     protected static final PlatformLogger outputLog = PlatformLogger.getLogger("sun.awt.wl.output.WLComponentPeer");
     private static final PlatformLogger focusLog = PlatformLogger.getLogger("sun.awt.wl.focus.WLComponentPeer");
@@ -1322,12 +1322,6 @@ public abstract class WLComponentPeer implements ComponentPeer, WLSurfaceSizeLis
     void postMouseEvent(MouseEvent e) {
         WLToolkit.postEvent(e);
     }
-
-    /**
-     * Creates and posts mouse events based on the given WLPointerEvent received from Wayland,
-     * the freshly updated WLInputState, and the previous WLInputState.
-     */
-    abstract void dispatchPointerEventInContext(WLPointerEvent e, WLInputState newInputState);
 
     void startDrag(long serial) {
         // "This request must be used in response to some sort of user action like a button press,
