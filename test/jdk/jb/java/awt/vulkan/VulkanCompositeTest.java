@@ -27,6 +27,9 @@ import sun.java2d.vulkan.VKGPU;
 import java.awt.GraphicsConfiguration;
 import java.awt.Transparency;
 import java.awt.image.VolatileImage;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 /*
  * @test
@@ -60,9 +63,51 @@ public class VulkanCompositeTest {
             VulkanCompositeTest::shouldSkipTest
     );
 
+    /** Strong reference: java.util.logging keeps loggers weakly, and the
+     * handler must survive until init is done.
+     */
+    private static final Logger VKENV_LOG = Logger.getLogger("sun.java2d.vulkan.VKEnv");
+    private static volatile Throwable vulkanInitFailure;
+
+    /**
+     * Returns {@code true} if Vulkan is enabled.
+     * Returns {@code false} if Vulkan was disabled because no supported
+     * (hardware) device was found, e.g. the system has only llvmpipe: VKEnv
+     * then throws VKInitializationException, logs it and disables Vulkan.
+     * This is the expected outcome on such systems. Any other reason for
+     * Vulkan being disabled fails the test.
+     */
+    private static boolean checkVulkanEnabled() {
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getThrown() != null) vulkanInitFailure = record.getThrown();
+            }
+            @Override
+            public void flush() {}
+            @Override
+            public void close() {}
+        };
+        VKENV_LOG.addHandler(handler);
+        try {
+            if (VKEnv.isVulkanEnabled()) return true;
+        } finally {
+            VKENV_LOG.removeHandler(handler);
+        }
+        Throwable failure = vulkanInitFailure;
+        if (failure != null
+                && failure.getClass().getName().equals("sun.java2d.vulkan.VKEnv$VKInitializationException")
+                && String.valueOf(failure.getMessage()).startsWith("No supported Vulkan devices found")) {
+            System.out.println("Vulkan is disabled because no supported device was found (expected, e.g. only llvmpipe): "
+                    + failure.getMessage());
+            return false;
+        }
+        throw new Error("Vulkan not enabled", failure);
+    }
+
     static void main(String[] args) {
-        if (!VKEnv.isVulkanEnabled()) {
-            throw new Error("Vulkan not enabled");
+        if (!checkVulkanEnabled()) {
+            return;
         }
         boolean[] success = {true};
         for (var transparencyWithDescription : TRANSPARENCIES) {
