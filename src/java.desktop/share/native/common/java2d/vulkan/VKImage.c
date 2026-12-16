@@ -25,10 +25,12 @@
  */
 
 #include <assert.h>
+#include <stdbool.h>
+
 #include "VKUtil.h"
 #include "VKAllocator.h"
-#include "VKBase.h"
-#include "VKBuffer.h"
+#include "VKBuffer.h" // TODO refactor this
+#include "VKDevice.h"
 #include "VKImage.h"
 #include "VKRenderer.h"
 
@@ -66,6 +68,12 @@ VKImage* VKImage_Create(VKDevice* device, uint32_t width, uint32_t height,
                         VkImageTiling tiling, VkImageUsageFlags usage, VkSampleCountFlagBits samples,
                         VKAllocator_FindMemoryTypeCallback findMemoryTypeCallback) {
     assert(device != NULL && device->allocator != NULL);
+
+    // attempting to create an oversized image is undefined in Vulkan
+    if (width > device->maxImageDimension2D || height > device->maxImageDimension2D) {
+        return NULL;
+    }
+
     VKImage* image = calloc(1, sizeof(VKImage));
     VK_RUNTIME_ASSERT(image);
 
@@ -142,25 +150,78 @@ void VKImage_LoadBuffer(VKDevice* device, VKImage* image, VKBuffer* buffer,
 void VKImage_Destroy(VKDevice* device, VKImage* image) {
     assert(device != NULL && device->allocator != NULL);
     if (image == NULL) return;
-    if (image->viewMap != NULL) {
+    if (image->viewMap.size != 0) {
         for (const VKImageViewKey* k = NULL; (k = MAP_NEXT_KEY(image->viewMap, k)) != NULL;) {
-            const VkImageView* view = MAP_FIND(image->viewMap, *k);
-            device->vkDestroyImageView(device->handle, *view, NULL);
+            const VKImageViewInfo* viewInfo = MAP_FIND(image->viewMap, *k);
+            if (viewInfo->descriptorSet != VK_NULL_HANDLE) {
+                device->vkFreeDescriptorSets(device->handle, viewInfo->descriptorPool, 1, &viewInfo->descriptorSet);
+            }
+            device->vkDestroyImageView(device->handle, viewInfo->view, NULL);
         }
-        MAP_FREE(image->viewMap);
     }
+    MAP_FREE(image->viewMap);
     device->vkDestroyImage(device->handle, image->handle, NULL);
     VKAllocator_Free(device->allocator, image->memory);
     free(image);
 }
 
-VkImageView VKImage_GetView(VKDevice* device, VKImage* image, VkFormat format, VKPackedSwizzle swizzle) {
+static VKImageViewInfo* VKImage_GetViewInfo(VKDevice* device, VKImage* image, VkFormat format, VKPackedSwizzle swizzle) {
     VKImageViewKey key = { format, swizzle };
-    const VkImageView* view = MAP_FIND(image->viewMap, key);
-    if (view == NULL) {
-        VkImageView* newView = &MAP_AT(image->viewMap, key);
-        *newView = VKImage_CreateView(device, image->handle, format, VK_UNPACK_SWIZZLE(swizzle));
-        view = newView;
+    VKImageViewInfo* viewInfo = MAP_FIND(image->viewMap, key);
+    if (viewInfo == NULL || viewInfo->view == VK_NULL_HANDLE) {
+        if (viewInfo == NULL) viewInfo = &MAP_AT(image->viewMap, key);
+        viewInfo->view = VKImage_CreateView(device, image->handle, format, VK_UNPACK_SWIZZLE(swizzle));
     }
-    return *view;
+    return viewInfo;
+}
+
+VkImageView VKImage_GetView(VKDevice* device, VKImage* image, VkFormat format, VKPackedSwizzle swizzle) {
+    return VKImage_GetViewInfo(device, image, format, swizzle)->view;
+}
+
+VkDescriptorSet VKImage_GetDescriptorSet(VKDevice* device, VKImage* image, VkFormat format, VKPackedSwizzle swizzle) {
+    VKImageViewInfo* info = VKImage_GetViewInfo(device, image, format, swizzle);
+    if (info->descriptorSet == VK_NULL_HANDLE) {
+        VKRenderer_CreateImageDescriptorSet(device->renderer, &info->descriptorPool, &info->descriptorSet);
+        VkDescriptorImageInfo imageInfo = {
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .imageView = info->view
+        };
+        VkWriteDescriptorSet descriptorWrites = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = info->descriptorSet,
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            .descriptorCount = 1,
+            .pImageInfo = &imageInfo
+        };
+        device->vkUpdateDescriptorSets(device->handle, 1, &descriptorWrites, 0, NULL);
+    }
+    return info->descriptorSet;
+}
+
+void VKImage_AddBarrier(VkImageMemoryBarrier* barriers, VKBarrierBatch* batch,
+                        VKImage* image, VkPipelineStageFlags stage, VkAccessFlags access, VkImageLayout layout) {
+    assert(barriers != NULL && batch != NULL && image != NULL);
+    // TODO Even if stage, access and layout didn't change, we may still need a barrier against WaW hazard.
+    if (stage != image->lastStage || access != image->lastAccess || layout != image->layout) {
+        barriers[batch->barrierCount] = (VkImageMemoryBarrier) {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .srcAccessMask = image->lastAccess,
+                .dstAccessMask = access,
+                .oldLayout = image->layout,
+                .newLayout = layout,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = image->handle,
+                .subresourceRange = { VKUtil_GetFormatGroup(image->format).aspect, 0, 1, 0, 1 }
+        };
+        batch->barrierCount++;
+        batch->srcStages |= image->lastStage;
+        batch->dstStages |= stage;
+        image->lastStage = stage;
+        image->lastAccess = access;
+        image->layout = layout;
+    }
 }

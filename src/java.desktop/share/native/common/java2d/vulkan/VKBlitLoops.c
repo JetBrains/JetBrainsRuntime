@@ -24,535 +24,351 @@
  * questions.
  */
 
+#include <assert.h>
 #include <string.h>
-#include "jlong.h"
-#include "SurfaceData.h"
-#include "VKUtil.h"
-#include "VKBlitLoops.h"
-#include "VKSurfaceData.h"
-#include "VKRenderer.h"
 #include "GraphicsPrimitiveMgr.h"
-
-
-#include "Trace.h"
-#include "VKImage.h"
 #include "VKBuffer.h"
-#include "VKUtil.h"
+#include "VKImage.h"
+#include "VKDevice.h"
+#include "VKRenderer.h"
+#include "VKSurfaceData.h"
+#include "VKUtil.h" // required for J2D_VK_LITTLE_ENDIAN
 
-static void VKBlitSwToTextureViaPooledTexture(VKRenderingContext* context,
-                                              VKSDOps *dstOps,
-                                              const SurfaceDataRasInfo *srcInfo,
-                                              int dx1, int dy1, int dx2, int dy2) {
-    VKSDOps* surface = context->surface;
-    VKDevice* device = surface->device;
+#define SRCTYPE_BITS sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_BITS
 
-    const int sw = srcInfo->bounds.x2 - srcInfo->bounds.x1;
-    const int sh = srcInfo->bounds.y2 - srcInfo->bounds.y1;
-    const int dw = dx2 - dx1;
-    const int dh = dy2 - dy1;
+typedef struct {
+    VkFormat        format;
+    VKPackedSwizzle swizzle;
+} BlitSrcType;
 
-    if (dw < sw || dh < sh) {
-        J2dTraceLn(J2D_TRACE_ERROR, "VKBlitSwToTextureViaPooledTexture: dest size: (%d, %d) less than source size: (%d, %d)", dw, dh, sw, sh);
-        return;
+// See encodeSrcType() in VKBlitLoops.java
+static BlitSrcType decodeSrcType(VKDevice* device, jshort srctype) {
+    jshort type = (jshort) (srctype & sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_MASK);
+    const VKSampledSrcType* entry = &device->sampledSrcTypes.table[type];
+    BlitSrcType result = { entry->format, 0 };
+    switch (type) {
+    case sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_4BYTE: {
+        uint32_t components[] = {
+            ((uint32_t) srctype >>  SRCTYPE_BITS     ) & 0b11,
+            ((uint32_t) srctype >> (SRCTYPE_BITS + 2)) & 0b11,
+            ((uint32_t) srctype >> (SRCTYPE_BITS + 4)) & 0b11,
+            ((uint32_t) srctype >> (SRCTYPE_BITS + 6)) & 0b11
+        };
+        result.swizzle = VK_PACK_SWIZZLE(
+            entry->components[components[0]],
+            entry->components[components[1]],
+            entry->components[components[2]],
+            components[3] == components[0] ? VK_COMPONENT_SWIZZLE_ONE : // Special case, a = r means no alpha.
+            entry->components[components[3]]
+        );
+    } break;
+    case sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_3BYTE: {
+        uint32_t components[] = {
+            ((uint32_t) srctype >>  SRCTYPE_BITS     ) & 0b11,
+            ((uint32_t) srctype >> (SRCTYPE_BITS + 2)) & 0b11,
+            ((uint32_t) srctype >> (SRCTYPE_BITS + 4)) & 0b11
+        };
+        result.swizzle = VK_PACK_SWIZZLE(
+            entry->components[components[0]],
+            entry->components[components[1]],
+            entry->components[components[2]],
+            VK_COMPONENT_SWIZZLE_ONE
+        );
+    } break;
+    default: {
+        result.swizzle =
+            VK_PACK_SWIZZLE(entry->components[0], entry->components[1], entry->components[2], entry->components[3]);
+    } break;
     }
-
-    ARRAY(VKTxVertex) vertices = ARRAY_ALLOC(VKTxVertex, 4);
-    /*
-     *    (p1)---------(p2)
-     *     |             |
-     *     |             |
-     *     |             |
-     *    (p4)---------(p3)
-     */
-
-    VKTexturePoolHandle* hnd = VKTexturePool_GetTexture(device->texturePool, sw, sh, surface->image->format);
-    double u = (double)sw / VKTexturePoolHandle_GetActualWidth(hnd);
-    double v = (double)sh / VKTexturePoolHandle_GetActualHeight(hnd);
-
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx1, dy1, 0.0f, 0.0f};
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx2, dy1, u, 0.0f};
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx1, dy2, 0.0f, v};
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx2, dy2, u, v};
-
-    VKBuffer* renderVertexBuffer = ARRAY_TO_VERTEX_BUF(device, vertices);
-    ARRAY_FREE(vertices);
-
-    const char *raster = srcInfo->rasBase;
-    raster += (uint32_t)srcInfo->bounds.y1 * (uint32_t)srcInfo->scanStride + (uint32_t)srcInfo->bounds.x1 * (uint32_t)srcInfo->pixelStride;
-    J2dTraceLn(J2D_TRACE_VERBOSE, "replaceTextureRegion src (dw, dh) : [%d, %d] dest (dx1, dy1) =[%d, %d]",
-               dw, dh, dx1, dy1);
-    uint32_t dataSize = sw * sh * srcInfo->pixelStride;
-    char* data = malloc(dataSize);
-    // copy src pixels inside src bounds to buff
-    for (int row = 0; row < sh; row++) {
-        memcpy(data + (row * sw * srcInfo->pixelStride), raster, sw * srcInfo->pixelStride);
-        raster += (uint32_t)srcInfo->scanStride;
-    }
-    VKBuffer *buffer = VKBuffer_CreateFromData(device, data, dataSize);
-    free(data);
-
-    VkCommandBuffer cb = VKRenderer_Record(device->renderer);
-    {
-        VkImageMemoryBarrier barrier;
-        VKBarrierBatch barrierBatch = {};
-        VKRenderer_AddImageBarrier(&barrier, &barrierBatch, ((VKImage *) VKTexturePoolHandle_GetTexture(hnd)),
-                                   VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   VK_ACCESS_TRANSFER_WRITE_BIT,
-                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-
-        if (barrierBatch.barrierCount > 0) {
-            device->vkCmdPipelineBarrier(cb, barrierBatch.srcStages, barrierBatch.dstStages,
-                                         0, 0, NULL,
-                                         0, NULL,
-                                         barrierBatch.barrierCount, &barrier);
-        }
-    }
-    VKImage_LoadBuffer(context->surface->device,
-                       VKTexturePoolHandle_GetTexture(hnd), buffer, 0, 0, sw, sh);
-    {
-        VkImageMemoryBarrier barrier;
-        VKBarrierBatch barrierBatch = {};
-        VKRenderer_AddImageBarrier(&barrier, &barrierBatch, ((VKImage *) VKTexturePoolHandle_GetTexture(hnd)),
-                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                   VK_ACCESS_SHADER_READ_BIT,
-                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        if (barrierBatch.barrierCount > 0) {
-            device->vkCmdPipelineBarrier(cb, barrierBatch.srcStages, barrierBatch.dstStages,
-                                         0, 0, NULL,
-                                         0, NULL,
-                                         barrierBatch.barrierCount, &barrier);
-        }
-    }
-
-    VKRenderer_TextureRender(dstOps->image, VKTexturePoolHandle_GetTexture(hnd),
-                             renderVertexBuffer->handle, 4);
-
-//  TODO: Not optimal but required for releasing raster buffer. Such Buffers should also be managed by special pools
-    VKRenderer_FlushSurface(dstOps);
-    VKRenderer_Flush(device->renderer);
-    VKRenderer_Sync(device->renderer);
-//  TODO: Track lifecycle of the texture to avoid reuse of occupied texture
-    VKTexturePoolHandle_ReleaseTexture(hnd);
-    VKBuffer_Destroy(device, buffer);
-//  TODO: Add proper sync for renderVertexBuffer
-//    VKBuffer_Destroy(device, renderVertexBuffer);
+    return result;
 }
 
-static void VKBlitTextureToTexture(VKRenderingContext* context, VKImage* src, VKImage* dest,
-                                   int sx1, int sy1, int sx2, int sy2,
-                                   double dx1, double dy1, double dx2, double dy2)
-{
-    VKSDOps* surface = context->surface;
-
-    // TODO this looks wrong, needs to be investigated
-    //      we shouldn't normally need to flush DST surface before the blit, only SRC
-    VKRenderer_FlushRenderPass(surface);
-
-    VKDevice* device = surface->device;
-
-    ARRAY(VKTxVertex) vertices = ARRAY_ALLOC(VKTxVertex, 4);
-    /*
-     *    (p1)---------(p2)
-     *     |             |
-     *     |             |
-     *     |             |
-     *    (p4)---------(p3)
-     */
-
-    double u1 = (double)sx1 / src->extent.width;
-    double v1 = (double)sy1 / src->extent.height;
-    double u2 = (double)sx2 / src->extent.width;
-    double v2 = (double)sy2 / src->extent.height;
-
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx1, dy1, u1, v1};
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx2, dy1, u2, v1};
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx1, dy2, u1, v2};
-    ARRAY_PUSH_BACK(vertices) = (VKTxVertex) {dx2, dy2, u2, v2};
-
-    VKBuffer* renderVertexBuffer = ARRAY_TO_VERTEX_BUF(device, vertices);
-    ARRAY_FREE(vertices);
-
-    VkCommandBuffer cb = VKRenderer_Record(device->renderer);
-    {
-        VkImageMemoryBarrier barrier;
-        VKBarrierBatch barrierBatch = {};
-        VKRenderer_AddImageBarrier(&barrier, &barrierBatch, src,
-                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                   VK_ACCESS_SHADER_READ_BIT,
-                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        if (barrierBatch.barrierCount > 0) {
-            device->vkCmdPipelineBarrier(cb, barrierBatch.srcStages, barrierBatch.dstStages,
-                                         0, 0, NULL,
-                                         0, NULL,
-                                         barrierBatch.barrierCount, &barrier);
-        }
-    }
-
-    VKRenderer_TextureRender(dest, src, renderVertexBuffer->handle, 4);
-
-//  TODO: Not optimal but required for releasing raster buffer. Such Buffers should also be managed by special pools
-//  TODO: Also, consider using VKRenderer_FlushRenderPass here to process pending command
-    VKRenderer_Flush(device->renderer);
-    VKRenderer_Sync(device->renderer);
-//  TODO: Add proper sync for renderVertexBuffer
-//    VKBuffer_Destroy(device, renderVertexBuffer);
+static AlphaType getSrcAlphaType(jshort srctype) {
+    return srctype & sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_PRE_MULTIPLIED_ALPHA_BIT ?
+        ALPHA_TYPE_PRE_MULTIPLIED : ALPHA_TYPE_STRAIGHT;
 }
 
-static jboolean clipDestCoords(
-        VKRenderingContext* context,
-        jdouble *dx1, jdouble *dy1, jdouble *dx2, jdouble *dy2,
-        jint *sx1, jint *sy1, jint *sx2, jint *sy2,
-        jint destW, jint destH) {
-    // Trim destination rect by clip-rect (or dest.bounds)
-    const jint sw    = *sx2 - *sx1;
-    const jint sh    = *sy2 - *sy1;
-    const jdouble dw = *dx2 - *dx1;
-    const jdouble dh = *dy2 - *dy1;
-    VkRect2D* clipRect = &context->clipRect;
-    jdouble dcx1 = 0;
-    jdouble dcx2 = destW;
-    jdouble dcy1 = 0;
-    jdouble dcy2 = destH;
-    if (clipRect->offset.x > dcx1)
-        dcx1 = clipRect->offset.x;
-    const int maxX = clipRect->offset.x + clipRect->extent.width;
-    if (dcx2 > maxX)
-        dcx2 = maxX;
-    if (clipRect->offset.y > dcy1)
-        dcy1 = clipRect->offset.y;
-    const int maxY = clipRect->offset.y + clipRect->extent.height;
-    if (dcy2 > maxY)
-        dcy2 = maxY;
-
-    if (dcx1 >= dcx2) {
-        J2dTraceLn(J2D_TRACE_ERROR, "\tclipDestCoords: dcx1=%1.2f, dcx2=%1.2f", dcx1, dcx2);
-        dcx1 = dcx2;
-    }
-    if (dcy1 >= dcy2) {
-        J2dTraceLn(J2D_TRACE_ERROR, "\tclipDestCoords: dcy1=%1.2f, dcy2=%1.2f", dcy1, dcy2);
-        dcy1 = dcy2;
-    }
-    if (*dx2 <= dcx1 || *dx1 >= dcx2 || *dy2 <= dcy1 || *dy1 >= dcy2) {
-        J2dTraceLn(J2D_TRACE_INFO, "\tclipDestCoords: dest rect doesn't intersect clip area");
-        J2dTraceLn(J2D_TRACE_INFO, "\tdx2=%1.4f <= dcx1=%1.4f || *dx1=%1.4f >= dcx2=%1.4f", *dx2, dcx1, *dx1, dcx2);
-        J2dTraceLn(J2D_TRACE_INFO, "\t*dy2=%1.4f <= dcy1=%1.4f || *dy1=%1.4f >= dcy2=%1.4f", *dy2, dcy1, *dy1, dcy2);
-        return JNI_FALSE;
-    }
-    if (*dx1 < dcx1) {
-        J2dTraceLn(J2D_TRACE_VERBOSE, "\t\tdx1=%1.2f, will be clipped to %1.2f | sx1+=%d", *dx1, dcx1, (jint)((dcx1 - *dx1) * (sw/dw)));
-        *sx1 += (jint)((dcx1 - *dx1) * (sw/dw));
-        *dx1 = dcx1;
-    }
-    if (*dx2 > dcx2) {
-        J2dTraceLn(J2D_TRACE_VERBOSE, "\t\tdx2=%1.2f, will be clipped to %1.2f | sx2-=%d", *dx2, dcx2, (jint)((*dx2 - dcx2) * (sw/dw)));
-        *sx2 -= (jint)((*dx2 - dcx2) * (sw/dw));
-        *dx2 = dcx2;
-    }
-    if (*dy1 < dcy1) {
-        J2dTraceLn(J2D_TRACE_VERBOSE, "\t\tdy1=%1.2f, will be clipped to %1.2f | sy1+=%d", *dy1, dcy1, (jint)((dcy1 - *dy1) * (sh/dh)));
-        *sy1 += (jint)((dcy1 - *dy1) * (sh/dh));
-        *dy1 = dcy1;
-    }
-    if (*dy2 > dcy2) {
-        J2dTraceLn(J2D_TRACE_VERBOSE, "\t\tdy2=%1.2f, will be clipped to %1.2f | sy2-=%d", *dy2, dcy2, (jint)((*dy2 - dcy2) * (sh/dh)));
-        *sy2 -= (jint)((*dy2 - dcy2) * (sh/dh));
-        *dy2 = dcy2;
-    }
-    return JNI_TRUE;
-}
-
-void VKBlitLoops_IsoBlit(JNIEnv *env, jlong pSrcOps, jboolean xform, jint hint,
-                         jboolean texture, jint sx1, jint sy1, jint sx2,
-                         jint sy2, jdouble dx1, jdouble dy1, jdouble dx2,
-                         jdouble dy2)
-{
-    J2dRlsTraceLn(J2D_TRACE_VERBOSE, "VKBlitLoops_IsoBlit: (%d %d %d %d) -> (%f %f %f %f) ",
-                                   sx1, sy1, sx2, sy2, dx1, dy1, dx2, dy2);
-    J2dRlsTraceLn(J2D_TRACE_VERBOSE, "VKBlitLoops_IsoBlit: texture=%d xform=%d",
-                                   texture, xform);
-
-    VKSDOps *srcOps = (VKSDOps *)jlong_to_ptr(pSrcOps);
-
+void VKBlitLoops_IsoBlit(VKSDOps* srcOps, jint filter,
+                         jint sx1, jint sy1, jint sx2, jint sy2,
+                         jdouble dx1, jdouble dy1, jdouble dx2, jdouble dy2) {
     if (srcOps == NULL) {
-        J2dRlsTraceLn(J2D_TRACE_ERROR,
-                      "VKBlitLoops_IsoBlit: srcOps(%p) is null", srcOps);
+        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_IsoBlit: srcOps is null");
         return;
     }
 
-    if (srcOps->image == NULL) {
-        J2dRlsTraceLn(J2D_TRACE_WARNING, "VKBlitLoops_IsoBlit: srcOps->image is null");
-        return;
-    }
+    VKTextureSource textureSource = {
+        .surface = srcOps,
+        .filter = filter,
+        .addressing = SAMPLER_ADDRESSING_EDGE_UNNORMALIZED
+    };
+    VKRenderer_BlitFromTemporaryTextureSource(textureSource, VKSD_GetSamplingInAlphaType(srcOps),
+                                              (float)sx1, (float)sy1, (float)sx2, (float)sy2,
+                                              (float)dx1, (float)dy1, (float)dx2, (float)dy2);
+}
 
-    if (!VKRenderer_Validate(SHADER_BLIT, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP)) {
-        J2dTraceLn(J2D_TRACE_INFO, "VKBlitLoops_IsoBlit: VKRenderer_Validate cannot validate renderer");
-        return;
-    }
+static void VKBlitLoops_DisposeTexture(VKDevice* device, void* data) {
+    VKTexturePoolHandle_ReleaseTexture(data);
+}
+
+static void VKBlitLoops_DisposeBuffer(VKDevice* device, void* data) {
+    device->vkDestroyBuffer(device->handle, (VkBuffer) data, NULL);
+}
+
+static void VKBlitLoops_DisposeMemory(VKDevice* device, void* data) {
+    VKAllocator_Free(device->allocator, data);
+}
+
+static void VKBlitLoops_FindStageBufferMemoryType(VKMemoryRequirements* requirements) {
+    VKAllocator_FindMemoryType(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VKAllocator_FindMemoryType(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_ALL_MEMORY_PROPERTIES);
+}
+
+static void VKBlitLoops_TransferAndDrawTile(jshort srctype, jint filter,
+                                     const void* src, jint sw, jint sh, jint pixelStride, jint scanStride,
+                                     jdouble dx1, jdouble dy1, jdouble dx2, jdouble dy2) {
+    // Need to validate render pass early, as image may not yet be configured.
+    if (!VKRenderer_ValidateRenderPass()) return;
 
     VKRenderingContext* context = VKRenderer_GetContext();
-    // TODO: check if srctype is supported
+    VKDevice* device = context->surface->device;
+    BlitSrcType type = decodeSrcType(device, srctype);
 
-    SurfaceDataRasInfo srcInfo;
-    jint sw    = sx2 - sx1;
-    jint sh    = sy2 - sy1;
-    jdouble dw = dx2 - dx1;
-    jdouble dh = dy2 - dy1;
-
-    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
-        J2dTraceLn(J2D_TRACE_WARNING,
-                   "VKBlitLoops_IsoBlit: invalid dimensions");
+    VKTexturePoolHandle* imageHandle =
+            VKTexturePool_GetTexture(VKRenderer_GetTexturePool(device->renderer), sw, sh, type.format);
+    VKRenderer_ExecOnCleanup(context->surface, VKBlitLoops_DisposeTexture, imageHandle);
+    VKImage* image = VKTexturePoolHandle_GetTexture(imageHandle);
+    if (!image) {
+        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_TransferAndDrawTile: could not get texture from the pool");
         return;
     }
 
-    srcInfo.bounds.x1 = sx1;
-    srcInfo.bounds.y1 = sy1;
-    srcInfo.bounds.x2 = sx2;
-    srcInfo.bounds.y2 = sy2;
+    VkDeviceSize dataSize = sh * sw * pixelStride;
+    VKBuffer buffer;
+    VKMemory page = VKBuffer_CreateBuffers(device, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                           VKBlitLoops_FindStageBufferMemoryType,
+                                           dataSize, 0, &(uint32_t){1}, &buffer);
+    VK_RUNTIME_ASSERT(page);
+    VKRenderer_ExecOnCleanup(context->surface, VKBlitLoops_DisposeMemory, page);
+    VKRenderer_ExecOnCleanup(context->surface, VKBlitLoops_DisposeBuffer, buffer.handle);
 
-    SurfaceData_IntersectBoundsXYXY(&srcInfo.bounds,
-                                    0, 0,
-                                    srcOps->image->extent.width,
-                                    srcOps->image->extent.height);
-
-    if (srcInfo.bounds.x2 > srcInfo.bounds.x1 &&
-        srcInfo.bounds.y2 > srcInfo.bounds.y1) {
-        if (srcInfo.bounds.x1 != sx1) {
-            dx1 += (srcInfo.bounds.x1 - sx1) * (dw / sw);
-            sx1 = srcInfo.bounds.x1;
-        }
-        if (srcInfo.bounds.y1 != sy1) {
-            dy1 += (srcInfo.bounds.y1 - sy1) * (dh / sh);
-            sy1 = srcInfo.bounds.y1;
-        }
-        if (srcInfo.bounds.x2 != sx2) {
-            dx2 += (srcInfo.bounds.x2 - sx2) * (dw / sw);
-            sx2 = srcInfo.bounds.x2;
-        }
-        if (srcInfo.bounds.y2 != sy2) {
-            dy2 += (srcInfo.bounds.y2 - sy2) * (dh / sh);
-            sy2 = srcInfo.bounds.y2;
-        }
-
-        if (sx2 > sx1 && sy2 > sy1) {
-            VKRenderer_FlushRenderPass(srcOps);
-            VKBlitTextureToTexture(context, srcOps->image, context->surface->image,
-                                   sx1, sy1, sx2, sy2, dx1, dy1, dx2, dy2);
-        }
+    const char* raster = src;
+    for (size_t row = 0; row < (size_t)sh; row++) {
+        memcpy((char *)buffer.data + row * sw * pixelStride, raster, sw * pixelStride);
+        raster += (uint32_t)scanStride;
     }
+
+    {
+        VkBufferMemoryBarrier bufferBarrier;
+        VKBarrierBatch bufferBatch = {0};
+        VKBuffer_AddBarrier(&bufferBarrier, &bufferBatch, &buffer,
+                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_ACCESS_TRANSFER_READ_BIT);
+        VkImageMemoryBarrier imageBarrier;
+        VKBarrierBatch imageBatch = {0};
+        VKImage_AddBarrier(&imageBarrier, &imageBatch, image,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VKRenderer_RecordBarriers(device->renderer, &bufferBarrier, &bufferBatch, &imageBarrier, &imageBatch);
+    }
+    VkBufferImageCopy region = (VkBufferImageCopy){
+            .bufferOffset = 0,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .imageSubresource.mipLevel = 0,
+            .imageSubresource.baseArrayLayer = 0,
+            .imageSubresource.layerCount = 1,
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {
+                    .width = sw,
+                    .height = sh,
+                    .depth = 1
+            }
+    };
+    device->vkCmdCopyBufferToImage(VKRenderer_Record(device->renderer), buffer.handle, image->handle,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+    VKTextureSource textureSource = {
+        .image = image,
+        .swizzle = type.swizzle,
+        .filter = filter,
+        .addressing = SAMPLER_ADDRESSING_EDGE_UNNORMALIZED
+    };
+    VKRenderer_BlitFromTemporaryTextureSource(textureSource, getSrcAlphaType(srctype),
+                                              0, 0, (float)sw, (float)sh,
+                                              (float)dx1, (float)dy1, (float)dx2, (float)dy2);
+
+    VKRenderer_FlushMemory(context->surface, buffer.range);
 }
 
-
-
-void VKBlitLoops_Blit(JNIEnv *env,
-                      jlong pSrcOps, jboolean xform, jint hint,
-                      jint srctype, jboolean texture,
-                      jint sx1, jint sy1,
-                      jint sx2, jint sy2,
-                      jdouble dx1, jdouble dy1,
-                      jdouble dx2, jdouble dy2)
-{
-    J2dRlsTraceLn(J2D_TRACE_VERBOSE, "VKRenderQueue_flushBuffer: BLIT_Blit (%d %d %d %d) -> (%f %f %f %f) ",
-                                   sx1, sy1, sx2, sy2, dx1, dy1, dx2, dy2);
-    J2dRlsTraceLn(J2D_TRACE_VERBOSE, "VKRenderQueue_flushBuffer: BLIT_Blit texture=%d xform=%d srctype=%d",
-                                   texture, xform, srctype);
-
-    SurfaceDataOps *srcOps = (SurfaceDataOps *)jlong_to_ptr(pSrcOps);
-
-
-    if (srcOps == NULL) {
-        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_Blit: srcOps(%p) is null",
-                      srcOps);
+void VKBlitLoops_Blit(JNIEnv *env, SurfaceDataOps* src, jshort srctype, jint filter,
+                      jint sx1, jint sy1, jint sx2, jint sy2,
+                      jdouble dx1, jdouble dy1, jdouble dx2, jdouble dy2) {
+    if (src == NULL) {
+        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_Blit: src is null");
         return;
     }
 
-
-    if (!VKRenderer_Validate(SHADER_BLIT, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP)) {
-        J2dTraceLn(J2D_TRACE_INFO, "VKBlitLoops_Blit: VKRenderer_Validate cannot validate renderer");
-        return;
-    }
-
-    VKRenderingContext *context = VKRenderer_GetContext();
-    VKSDOps *dstOps = context->surface;
-//    if (srctype < 0 || srctype >= sizeof(RasterFormatInfos)/ sizeof(MTLRasterFormatInfo)) {
-//        J2dTraceLn(J2D_TRACE_ERROR, "MTLBlitLoops_Blit: source pixel format %d isn't supported", srctype);
-//        return;
-//    }
-    const jint sw    = sx2 - sx1;
-    const jint sh    = sy2 - sy1;
-    const jint dw = dx2 - dx1;
-    const jint dh = dy2 - dy1;
-
-    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
-        J2dTraceLn(J2D_TRACE_ERROR, "MTLBlitLoops_Blit: invalid dimensions");
-        return;
-    }
-
-    if (!xform) {
-        clipDestCoords(context,
-                &dx1, &dy1, &dx2, &dy2,
-                &sx1, &sy1, &sx2, &sy2,
-                dstOps->image->extent.width,dstOps->image->extent.height
-        );
-    }
-
-    SurfaceDataRasInfo srcInfo;
-    srcInfo.bounds.x1 = sx1;
-    srcInfo.bounds.y1 = sy1;
-    srcInfo.bounds.x2 = sx2;
-    srcInfo.bounds.y2 = sy2;
-
+    SurfaceDataRasInfo srcInfo = { .bounds = { sx1, sy1, sx2, sy2 } };
     // NOTE: This function will modify the contents of the bounds field to represent the maximum available raster data.
-    if (srcOps->Lock(env, srcOps, &srcInfo, SD_LOCK_READ) != SD_SUCCESS) {
+    if (src->Lock(env, src, &srcInfo, SD_LOCK_READ) != SD_SUCCESS) {
         J2dRlsTraceLn(J2D_TRACE_WARNING, "VKBlitLoops_Blit: could not acquire lock");
         return;
     }
-
     if (srcInfo.bounds.x2 > srcInfo.bounds.x1 && srcInfo.bounds.y2 > srcInfo.bounds.y1) {
-        jdouble dstX1 = dx1;
-        jdouble dstY1 = dy1;
-        jdouble dstX2 = dx2;
-        jdouble dstY2 = dy2;
-
-        srcOps->GetRasInfo(env, srcOps, &srcInfo);
+        src->GetRasInfo(env, src, &srcInfo);
         if (srcInfo.rasBase) {
-            if (srcInfo.bounds.x1 != sx1) {
-                const int dx = srcInfo.bounds.x1 - sx1;
-                dstX1 += dx * (dw / sw);
-            }
-            if (srcInfo.bounds.y1 != sy1) {
-                const int dy = srcInfo.bounds.y1 - sy1;
-                dstY1 += dy * (dh / sh);
-            }
-            if (srcInfo.bounds.x2 != sx2) {
-                const int dx = srcInfo.bounds.x2 - sx2;
-                dstX2 += dx * (dw / sw);
-            }
-            if (srcInfo.bounds.y2 != sy2) {
-                const int dy = srcInfo.bounds.y2 - sy2;
-                dstY2 += dy * (dh / sh);
-            }
+            if (srcInfo.bounds.x1 != sx1) dx1 += (srcInfo.bounds.x1 - sx1) * (dx2 - dx1) / (sx2 - sx1);
+            if (srcInfo.bounds.y1 != sy1) dy1 += (srcInfo.bounds.y1 - sy1) * (dy2 - dy1) / (sy2 - sy1);
+            if (srcInfo.bounds.x2 != sx2) dx2 += (srcInfo.bounds.x2 - sx2) * (dx2 - dx1) / (sx2 - sx1);
+            if (srcInfo.bounds.y2 != sy2) dy2 += (srcInfo.bounds.y2 - sy2) * (dy2 - dy1) / (sy2 - sy1);
 
-//            MTLRasterFormatInfo rfi = RasterFormatInfos[srctype];
-//
-//            if (texture) {
-//                replaceTextureRegion(mtlc, dest, &srcInfo, &rfi, (int) dx1, (int) dy1, (int) dx2, (int) dy2);
-//            } else {
-                VKBlitSwToTextureViaPooledTexture(context, dstOps, &srcInfo,
-                                                  (int)dstX1, (int)dstY1,
-                                                  (int)dstX2, (int)dstY2);
-//            }
+            jint sw = (sx2 = srcInfo.bounds.x2) - (sx1 = srcInfo.bounds.x1);
+            jint sh = (sy2 = srcInfo.bounds.y2) - (sy1 = srcInfo.bounds.y1);
+
+            const char* raster = (const char*) srcInfo.rasBase + sy1 * srcInfo.scanStride + sx1 * srcInfo.pixelStride;
+            VKBlitLoops_TransferAndDrawTile(
+                srctype, filter,
+                raster, sw, sh, srcInfo.pixelStride, srcInfo.scanStride,
+                dx1, dy1, dx2, dy2);
+        } else {
+            J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_Blit: could not get raster info");
         }
-        SurfaceData_InvokeRelease(env, srcOps, &srcInfo);
+        SurfaceData_InvokeRelease(env, src, &srcInfo);
     }
-    SurfaceData_InvokeUnlock(env, srcOps, &srcInfo);
+    SurfaceData_InvokeUnlock(env, src, &srcInfo);
+}
+
+void VKBlitLoops_DrawColorGlyph(jint dstx, jint dsty, jint width, jint height,
+                                jint scanStride, const void *pixels) {
+    // FreeType color glyphs contain premultiplied BGRA bytes, regardless of
+    // native byte order. Upload them as an image, not a single-channel mask.
+    static const jshort BGRA_PRE_SRCTYPE =
+            sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_4BYTE |
+            (2 << SRCTYPE_BITS) |
+            (1 << (SRCTYPE_BITS + 2)) |
+            (0 << (SRCTYPE_BITS + 4)) |
+            (3 << (SRCTYPE_BITS + 6)) |
+            sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_PRE_MULTIPLIED_ALPHA_BIT;
+
+    if (!pixels || width <= 0 || height <= 0) return;
+    VKBlitLoops_TransferAndDrawTile(
+        BGRA_PRE_SRCTYPE, java_awt_image_AffineTransformOp_TYPE_NEAREST_NEIGHBOR,
+        pixels, width, height, 4, scanStride,
+        dstx, dsty, dstx + width, dsty + height);
+}
+
+void VKBlitLoops_MaskBlit(jint dstx, jint dsty, jint width, jint height, void *pPixels) {
+    // srctype for MASK_BLIT is always native-order ARGB ((a << 24) | (r << 16) | (g << 8) | b) with pre-multiplied alpha.
+#ifdef J2D_VK_LITTLE_ENDIAN
+#define MASK_BLIT_R 2
+#define MASK_BLIT_G 1
+#define MASK_BLIT_B 0
+#define MASK_BLIT_A 3
+#else
+#define MASK_BLIT_R 1
+#define MASK_BLIT_G 2
+#define MASK_BLIT_B 3
+#define MASK_BLIT_A 0
+#endif
+    // equivalent Java code:
+    // ByteOrder.nativeOrder() == ByteOrder.BIG_ENDIAN ? VKSwToSurfaceBlit.encode4Byte(1, 2, 3, 0, true) : VKSwToSurfaceBlit.encode4Byte(2, 1, 0, 3, true)
+    static const jint MASK_BLIT_SRCTYPE =
+            sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_4BYTE |
+            (MASK_BLIT_R << SRCTYPE_BITS) |
+            (MASK_BLIT_G << (SRCTYPE_BITS + 2)) |
+            (MASK_BLIT_B << (SRCTYPE_BITS + 4)) |
+            (MASK_BLIT_A << (SRCTYPE_BITS + 6)) |
+            sun_java2d_vulkan_VKSwToSurfaceBlit_SRCTYPE_PRE_MULTIPLIED_ALPHA_BIT;
+    static const jint PIXEL_STRIDE = sizeof(jint);
+
+    if (!pPixels || width <= 0 || height <= 0) {
+        return;
+    }
+    VKBlitLoops_TransferAndDrawTile(
+        (jshort)MASK_BLIT_SRCTYPE,
+        java_awt_image_AffineTransformOp_TYPE_NEAREST_NEIGHBOR /* no need for anything else, MASK_BLIT is pixel-perfect anyway */,
+        pPixels, width, height, PIXEL_STRIDE, width * PIXEL_STRIDE,
+        dstx, dsty, dstx + width, dsty + height);
 }
 
 /**
  * Specialized blit method for copying a native Vulkan "Surface" to a system
  * memory ("Sw") surface.
  */
-void
-VKBlitLoops_SurfaceToSwBlit(JNIEnv *env,
-                            jlong pSrcOps, jlong pDstOps, jint dsttype,
-                            jint srcx, jint srcy, jint dstx, jint dsty,
-                            jint width, jint height)
-{
-    VKSDOps *srcOps = (VKSDOps *)jlong_to_ptr(pSrcOps);
-    SurfaceDataOps *dstOps = (SurfaceDataOps *)jlong_to_ptr(pDstOps);
-    SurfaceDataRasInfo srcInfo, dstInfo;
-
-    J2dTraceLn(J2D_TRACE_INFO, "VKBlitLoops_SurfaceToSwBlit: (%p) (%d %d %d %d) -> (%p) (%d %d)",
-               srcOps, srcx, srcy, width, height, dstOps, dstx, dsty);
-
+void VKBlitLoops_SurfaceToSwBlit(JNIEnv* env, VKSDOps* src, SurfaceDataOps* dst,
+                                 jint srcx, jint srcy, jint dstx, jint dsty, jint width, jint height) {
+    if (src == NULL) {
+        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_SurfaceToSwBlit: src is null");
+        return;
+    }
+    if (dst == NULL) {
+        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_SurfaceToSwBlit: dst is null");
+        return;
+    }
     if (width <= 0 || height <= 0) {
-        J2dTraceLn(J2D_TRACE_WARNING,
-                   "VKBlitLoops_SurfaceToSwBlit: dimensions are non-positive");
+        J2dTraceLn(J2D_TRACE_WARNING, "VKBlitLoops_SurfaceToSwBlit: dimensions are non-positive");
         return;
     }
 
-    RETURN_IF_NULL(srcOps);
-    RETURN_IF_NULL(dstOps);
+    // Ensure all prior drawing to src surface have finished.
+    VKRenderer_FlushRenderPass(src);
 
-    VKDevice* device = srcOps->device;
-    VKImage* image = srcOps->image;
-
-    if (image == NULL || device == NULL) {
-        J2dRlsTraceLn(J2D_TRACE_ERROR,
-                      "VKBlitLoops_SurfaceToSwBlit: image(%p) or device(%p) is NULL", image, device);
+    VKDevice* device = src->device;
+    VKImage* image = src->image;
+    if (image == NULL) {
+        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_SurfaceToSwBlit: image is null");
         return;
     }
 
-    srcInfo.bounds.x1 = srcx;
-    srcInfo.bounds.y1 = srcy;
-    srcInfo.bounds.x2 = srcx + width;
-    srcInfo.bounds.y2 = srcy + height;
-    dstInfo.bounds.x1 = dstx;
-    dstInfo.bounds.y1 = dsty;
-    dstInfo.bounds.x2 = dstx + width;
-    dstInfo.bounds.y2 = dsty + height;
+    SurfaceDataRasInfo srcInfo = { .bounds = {
+        srcx,
+        srcy,
+        srcx + width,
+        srcy + height
+    }}, dstInfo = { .bounds = {
+        dstx,
+        dsty,
+        dstx + width,
+        dsty + height
+    }};
 
-    SurfaceData_IntersectBoundsXYXY(&srcInfo.bounds,
-                                    0, 0, srcOps->image->extent.width, srcOps->image->extent.height);
-    SurfaceData_IntersectBlitBounds(&dstInfo.bounds, &srcInfo.bounds,
-                                    srcx - dstx, srcy - dsty);
+    SurfaceData_IntersectBoundsXYXY(&srcInfo.bounds, 0, 0, (jint) image->extent.width, (jint) image->extent.height);
+    SurfaceData_IntersectBlitBounds(&dstInfo.bounds, &srcInfo.bounds, srcx - dstx, srcy - dsty);
 
-    if (dstOps->Lock(env, dstOps, &dstInfo, SD_LOCK_WRITE) != SD_SUCCESS) {
-        J2dTraceLn(J2D_TRACE_WARNING,
-                   "VKBlitLoops_SurfaceToSwBlit: could not acquire dst lock");
+    // NOTE: This function will modify the contents of the bounds field to represent the maximum available raster data.
+    if (dst->Lock(env, dst, &dstInfo, SD_LOCK_WRITE) != SD_SUCCESS) {
+        J2dTraceLn(J2D_TRACE_WARNING, "VKBlitLoops_SurfaceToSwBlit: could not acquire lock");
         return;
     }
-
-    if (srcInfo.bounds.x2 > srcInfo.bounds.x1 &&
-        srcInfo.bounds.y2 > srcInfo.bounds.y1)
-    {
-        dstOps->GetRasInfo(env, dstOps, &dstInfo);
-        do {
-            if (dstInfo.rasBase == NULL) {
-                J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_SurfaceToSwBlit: could not get dst raster info");
-                break;
-            }
-            void *pDst = dstInfo.rasBase;
-            srcx = srcInfo.bounds.x1;
-            srcy = srcInfo.bounds.y1;
+    if (dstInfo.bounds.x2 > dstInfo.bounds.x1 && dstInfo.bounds.y2 > dstInfo.bounds.y1) {
+        dst->GetRasInfo(env, dst, &dstInfo);
+        if (dstInfo.rasBase) {
+            srcx = srcx - dstx + dstInfo.bounds.x1;
+            srcy = srcy - dsty + dstInfo.bounds.y1;
             dstx = dstInfo.bounds.x1;
             dsty = dstInfo.bounds.y1;
-            width = srcInfo.bounds.x2 - srcInfo.bounds.x1;
-            height = srcInfo.bounds.y2 - srcInfo.bounds.y1;
-            jsize bufferSizeInPixels = width * height;
+            width = dstInfo.bounds.x2 - dstInfo.bounds.x1;
+            height = dstInfo.bounds.y2 - dstInfo.bounds.y1;
+            jsize bufferScan = width * dstInfo.pixelStride;
+            jsize bufferSize = bufferScan * height;
 
-            pDst = PtrAddBytes(pDst, dstx * dstInfo.pixelStride);
-            pDst = PtrPixelsRow(pDst, dsty, dstInfo.scanStride);
+            VKBuffer buffer;
+            VKMemory page = VKBuffer_CreateBuffers(device, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VKBlitLoops_FindStageBufferMemoryType, bufferSize, 0, &(uint32_t){1}, &buffer);
+            VK_RUNTIME_ASSERT(page != VK_NULL_HANDLE);
 
-            VKRenderer_FlushRenderPass(srcOps);
-            VkCommandBuffer cb = VKRenderer_Record(device->renderer);
             {
                 VkImageMemoryBarrier barrier;
-                VKBarrierBatch barrierBatch = {};
-                VKRenderer_AddImageBarrier(&barrier, &barrierBatch, image,
-                                           VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                           VK_ACCESS_TRANSFER_READ_BIT,
-                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-
-                if (barrierBatch.barrierCount > 0) {
-                    device->vkCmdPipelineBarrier(cb, barrierBatch.srcStages, barrierBatch.dstStages,
-                                                 0, 0, NULL,
-                                                 0, NULL,
-                                                 barrierBatch.barrierCount, &barrier);
-                }
+                VKBarrierBatch barrierBatch = { 0 };
+                VKImage_AddBarrier(&barrier, &barrierBatch, image,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   VK_ACCESS_TRANSFER_READ_BIT,
+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                VKRenderer_RecordBarriers(device->renderer, NULL, NULL, &barrier, &barrierBatch);
             }
-
-            VKBuffer* buffer = VKBuffer_Create(device, bufferSizeInPixels * sizeof(jint),
-                                               VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-
-            if (buffer == NULL) {
-                J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_SurfaceToSwBlit: could not create buffer");
-                break;
-            }
-
             VkBufferImageCopy region = {
                     .bufferOffset = 0,
                     .bufferRowLength = 0,
@@ -566,24 +382,33 @@ VKBlitLoops_SurfaceToSwBlit(JNIEnv *env,
                     .imageOffset = {srcx, srcy, 0},
                     .imageExtent = {width, height, 1}
             };
-
-            device->vkCmdCopyImageToBuffer(cb, image->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                           buffer->handle,
-                                           1, &region);
+            device->vkCmdCopyImageToBuffer(VKRenderer_Record(device->renderer),
+                image->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.handle, 1, &region);
             VKRenderer_Flush(device->renderer);
             VKRenderer_Sync(device->renderer);
-            void* pixelData;
-            VK_IF_ERROR(device->vkMapMemory(device->handle,  buffer->range.memory,
-                                            0, VK_WHOLE_SIZE, 0, &pixelData))
-            {
-                J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_SurfaceToSwBlit: could not map buffer memory");
+
+            void* srcData = VKAllocator_Map(device->allocator, page);
+            void* dstData = dstInfo.rasBase;
+            dstData = PtrAddBytes(dstData, dstx * dstInfo.pixelStride);
+            dstData = PtrPixelsRow(dstData, dsty, dstInfo.scanStride);
+            if (bufferScan == dstInfo.scanStride) {
+                // Tightly packed, copy in one go.
+                memcpy(dstData, srcData, bufferSize);
             } else {
-                memcpy(pDst, pixelData, bufferSizeInPixels * sizeof(jint));
-                device->vkUnmapMemory(device->handle, buffer->range.memory);
+                // Sparse, copy by scanlines.
+                for (jint i = 0; i < height; i++) {
+                    memcpy(dstData, srcData, bufferScan);
+                    srcData = PtrAddBytes(srcData, bufferScan);
+                    dstData = PtrAddBytes(dstData, dstInfo.scanStride);
+                }
             }
-            VKBuffer_Destroy(device, buffer);
-        } while (0);
-        SurfaceData_InvokeRelease(env, dstOps, &dstInfo);
+            VKAllocator_Unmap(device->allocator, page);
+            device->vkDestroyBuffer(device->handle, buffer.handle, NULL);
+            VKAllocator_Free(device->allocator, page);
+        } else {
+            J2dRlsTraceLn(J2D_TRACE_ERROR, "VKBlitLoops_SurfaceToSwBlit: could not get raster info");
+        }
+        SurfaceData_InvokeRelease(env, dst, &dstInfo);
     }
-    SurfaceData_InvokeUnlock(env, dstOps, &dstInfo);
+    SurfaceData_InvokeUnlock(env, dst, &dstInfo);
 }

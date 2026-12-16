@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011–2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -43,7 +43,6 @@ import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.Window;
 import java.awt.dnd.DropTarget;
-import java.awt.dnd.peer.DropTargetPeer;
 import java.awt.event.AWTEventListener;
 import java.awt.event.ComponentEvent;
 import java.awt.event.FocusEvent;
@@ -66,21 +65,17 @@ import javax.swing.SwingUtilities;
 
 import com.sun.java.swing.SwingUtilities3;
 import sun.awt.AWTAccessor;
-import sun.awt.CGraphicsEnvironment;
 import sun.awt.PaintEventDispatcher;
 import sun.awt.RepaintArea;
 import sun.awt.SunToolkit;
 import sun.awt.event.IgnorePaintEvent;
 import sun.awt.image.SunVolatileImage;
 import sun.java2d.SunGraphics2D;
-import sun.java2d.metal.MTLRenderQueue;
-import sun.java2d.opengl.OGLRenderQueue;
 import sun.java2d.pipe.Region;
-import sun.java2d.pipe.RenderQueue;
 import sun.util.logging.PlatformLogger;
 
 public abstract class LWComponentPeer<T extends Component, D extends JComponent>
-    implements ComponentPeer, DropTargetPeer
+    implements LWComponentPeerAPI
 {
     private static final PlatformLogger focusLog = PlatformLogger.getLogger("sun.lwawt.focus.LWComponentPeer");
 
@@ -111,14 +106,14 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
      * the hierarchy. The exception is LWWindowPeers: their containers are
      * always null
      */
-    private final LWContainerPeer<?, ?> containerPeer;
+    private final LWContainerPeerAPI containerPeer;
 
     /**
      * Handy reference to the top-level window peer. Window peer is borrowed
      * from the containerPeer in constructor, and should also be updated when
      * the component is reparented to another container
      */
-    private final LWWindowPeer windowPeer;
+    private final LWWindowPeerAPI windowPeer;
 
     private final AtomicBoolean disposed = new AtomicBoolean(false);
 
@@ -215,7 +210,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
         // windowPeer is always null for them as well. On the other
         // hand, LWWindowPeer shouldn't use windowPeer at all
         final Container container = SunToolkit.getNativeContainer(target);
-        containerPeer = (LWContainerPeer) LWToolkit.targetToPeer(container);
+        containerPeer = (LWContainerPeerAPI) ToolkitAPI.getDefaultToolkit().peerForTarget(container);
         windowPeer = containerPeer != null ? containerPeer.getWindowPeerOrSelf()
                                            : null;
         // don't bother about z-order here as updateZOrder()
@@ -309,7 +304,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
     /**
      * Initializes this peer. The call to initialize() is not placed to
      * LWComponentPeer ctor to let the subclass ctor to finish completely first.
-     * Instead, it's the LWToolkit object who is responsible for initialization.
+     * Instead, it's the toolkit object who is responsible for initialization.
      * Note that we call setVisible() at the end of initialization.
      */
     public final void initialize() {
@@ -366,26 +361,29 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
 
     // Just a helper method
     // Returns the window peer or null if this is a window peer
-    protected final LWWindowPeer getWindowPeer() {
+    protected final LWWindowPeerAPI getWindowPeer() {
         return windowPeer;
     }
 
     // Returns the window peer or 'this' if this is a window peer
-    protected LWWindowPeer getWindowPeerOrSelf() {
+    @Override
+    public LWWindowPeerAPI getWindowPeerOrSelf() {
         return getWindowPeer();
     }
 
+    // Returns the container peer for this component
+    @Override
+    public LWContainerPeerAPI getContainerPeer() {
+        return containerPeer;
+    }
+
+    @Override
     public PlatformWindow getPlatformWindow() {
-        LWWindowPeer windowPeer = getWindowPeer();
+        LWWindowPeerAPI windowPeer = getWindowPeer();
         return windowPeer.getPlatformWindow();
     }
 
     // ---- PEER METHODS ---- //
-
-    // Just a helper method
-    public LWToolkit getLWToolkit() {
-        return LWToolkit.getLWToolkit();
-    }
 
     @Override
     public final void dispose() {
@@ -400,7 +398,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
             containerPeer.removeChildPeer(this);
         }
         platformComponent.dispose();
-        LWToolkit.targetDisposedPeer(getTarget(), this);
+        ToolkitAPI.getDefaultToolkit().peerDisposedForTarget(getTarget(), this);
     }
 
     public final boolean isDisposed() {
@@ -455,7 +453,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
      * this peer.
      */
     public final Graphics getOnscreenGraphics() {
-        final LWWindowPeer wp = getWindowPeerOrSelf();
+        final LWWindowPeerAPI wp = getWindowPeerOrSelf();
         return wp.getOnscreenGraphics(getForeground(), getBackground(),
                                       getFont());
 
@@ -471,9 +469,9 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
         return computeVisibleRect(this, getRegion());
     }
 
-    static final Region computeVisibleRect(final LWComponentPeer<?, ?> c,
+    static final Region computeVisibleRect(final LWComponentPeerAPI c,
                                            Region region) {
-        final LWContainerPeer<?, ?> p = c.containerPeer;
+        final LWContainerPeerAPI p = c.getContainerPeer();
         if (p != null) {
             final Rectangle r = c.getBounds();
             region = region.getTranslatedRegion(r.x, r.y);
@@ -546,8 +544,9 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
         setBounds(x, y, w, h, op, true, false);
     }
 
-    protected void setBounds(int x, int y, int w, int h, int op, boolean notify,
-                             final boolean updateTarget) {
+    @Override
+    public void setBounds(int x, int y, int w, int h, int op, boolean notify,
+                          final boolean updateTarget) {
         Rectangle oldBounds;
         synchronized (getStateLock()) {
             oldBounds = new Rectangle(bounds);
@@ -589,6 +588,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
         }
     }
 
+    @Override
     public final Rectangle getBounds() {
         synchronized (getStateLock()) {
             // Return a copy to prevent subsequent modifications
@@ -745,6 +745,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
     }
 
     // Helper method
+    @Override
     public final boolean isEnabled() {
         synchronized (getStateLock()) {
             return enabled;
@@ -778,6 +779,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
     }
 
     // Helper method
+    @Override
     public final boolean isVisible() {
         synchronized (getStateLock()) {
             return visible;
@@ -889,7 +891,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
 
     @Override
     public void updateCursorImmediately() {
-        getLWToolkit().getCursorManager().updateCursor();
+        ToolkitAPI.getDefaultToolkit().updateCursorImmediately(this);
     }
 
     @Override
@@ -927,7 +929,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
                     LWKeyboardFocusManagerPeer.removeLastFocusRequest(getTarget());
                     return false;
                 }
-                final LWWindowPeer parentPeer =
+                final LWWindowPeerAPI parentPeer =
                         AWTAccessor.getComponentAccessor()
                                    .getPeer(parentWindow);
                 if (parentPeer == null) {
@@ -941,7 +943,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
                 // however that is the shared code and this particular problem's reproducibility has
                 // platform specifics. So, it was decided to narrow down the fix to lwawt (OSX) in
                 // current release. TODO: consider fixing it in the shared code.
-                if (!focusedWindowChangeAllowed && !parentPeer.getPlatformWindow().isActive()) {
+                if (!focusedWindowChangeAllowed && !parentPeer.isActive()) {
                     if (focusLog.isLoggable(PlatformLogger.Level.FINE)) {
                         focusLog.fine("request rejected, focusedWindowChangeAllowed==false, " +
                                 "parentPeer is inactive: " + parentPeer);
@@ -1011,7 +1013,8 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
         repaintParent(getBounds());
     }
 
-    protected final Region getRegion() {
+    @Override
+    public final Region getRegion() {
         synchronized (getStateLock()) {
             return isShaped() ? region : Region.getInstance(getSize());
         }
@@ -1026,7 +1029,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
     // DropTargetPeer Method
     @Override
     public void addDropTarget(DropTarget dt) {
-        LWWindowPeer winPeer = getWindowPeerOrSelf();
+        LWWindowPeerAPI winPeer = getWindowPeerOrSelf();
         if (winPeer != null && winPeer != this) {
             // We need to register the DropTarget in the
             // peer of the window ancestor of the component
@@ -1041,7 +1044,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
                         throw new IllegalStateException("Current drop target is not null");
                     }
                     // Create a new drop target:
-                    fDropTarget = LWToolkit.getLWToolkit().createDropTarget(dt, target, this);
+                    fDropTarget = ToolkitAPI.getDefaultToolkit().createDropTarget(dt, target, this);
                 }
             }
         }
@@ -1050,7 +1053,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
     // DropTargetPeer Method
     @Override
     public void removeDropTarget(DropTarget dt) {
-        LWWindowPeer winPeer = getWindowPeerOrSelf();
+        LWWindowPeerAPI winPeer = getWindowPeerOrSelf();
         if (winPeer != null && winPeer != this) {
             // We need to unregister the DropTarget in the
             // peer of the window ancestor of the component
@@ -1132,7 +1135,7 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
      * Post an event to the proper Java EDT.
      */
     public void postEvent(final AWTEvent event) {
-        LWToolkit.postEvent(event);
+        ToolkitAPI.getDefaultToolkit().postAWTEvent(event);
     }
 
     protected void postPaintEvent(int x, int y, int w, int h) {
@@ -1286,6 +1289,10 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
 //        if (!isLayouting && !paintPending) {
         if (!isLayouting()) {
             targetPaintArea.paint(getTarget(), shouldClearRectBeforePaint());
+            if (ToolkitAPI.getDefaultToolkit().needUpdateWindowAfterPaint()) {
+                SunToolkit.executeOnEventHandlerThread(getTarget(),
+                        () -> getWindowPeerOrSelf().updateWindow());
+            }
         }
     }
 
@@ -1295,7 +1302,8 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
      * Finds a top-most visible component for the given point. The location is
      * specified relative to the peer's parent.
      */
-    LWComponentPeer<?, ?> findPeerAt(final int x, final int y) {
+    @Override
+    public LWComponentPeerAPI findPeerAt(final int x, final int y) {
         final Rectangle r = getBounds();
         final Region sh = getRegion();
         final boolean found = isVisible() && sh.contains(x - r.x, y - r.y);
@@ -1307,23 +1315,24 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
      * coordinates local to this component. The given window peer must be
      * the window where this component is in.
      */
-    public Point windowToLocal(int x, int y, LWWindowPeer wp) {
+    @Override
+    public Point windowToLocal(int x, int y, LWWindowPeerAPI wp) {
         return windowToLocal(new Point(x, y), wp);
     }
 
-    public Point windowToLocal(Point p, LWWindowPeer wp) {
-        LWComponentPeer<?, ?> cp = this;
+    public Point windowToLocal(Point p, LWWindowPeerAPI wp) {
+        LWComponentPeerAPI cp = this;
         while (cp != null && cp != wp) {
             Rectangle cpb = cp.getBounds();
             p.x -= cpb.x;
             p.y -= cpb.y;
-            cp = cp.containerPeer;
+            cp = cp.getContainerPeer();
         }
         // Return a copy to prevent subsequent modifications
         return new Point(p);
     }
 
-    public Rectangle windowToLocal(Rectangle r, LWWindowPeer wp) {
+    public Rectangle windowToLocal(Rectangle r, LWWindowPeerAPI wp) {
         Point p = windowToLocal(r.getLocation(), wp);
         return new Rectangle(p, r.getSize());
     }
@@ -1333,13 +1342,13 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
     }
 
     public Point localToWindow(Point p) {
-        LWComponentPeer<?, ?> cp = containerPeer;
+        LWComponentPeerAPI cp = containerPeer;
         Rectangle r = getBounds();
         while (cp != null) {
             p.x += r.x;
             p.y += r.y;
             r = cp.getBounds();
-            cp = cp.containerPeer;
+            cp = cp.getContainerPeer();
         }
         // Return a copy to prevent subsequent modifications
         return new Point(p);
@@ -1354,7 +1363,8 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
         repaintPeer(getSize());
     }
 
-    void repaintPeer(final Rectangle r) {
+    @Override
+    public void repaintPeer(final Rectangle r) {
         final Rectangle toPaint = getSize().intersection(r);
         if (!isShowing() || toPaint.isEmpty()) {
             return;
@@ -1370,7 +1380,8 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
      *
      * @see #isVisible()
      */
-    protected final boolean isShowing() {
+    @Override
+    public final boolean isShowing() {
         synchronized (getPeerTreeLock()) {
             if (isVisible()) {
                 return containerPeer == null || containerPeer.isShowing();
@@ -1392,17 +1403,6 @@ public abstract class LWComponentPeer<T extends Component, D extends JComponent>
                 // JComponent.print() is guaranteed to not affect the double buffer
                 getDelegate().print(g);
             }
-        }
-    }
-
-    protected static final void flushOnscreenGraphics(){
-        RenderQueue rq =  CGraphicsEnvironment.usingMetalPipeline() ?
-                MTLRenderQueue.getInstance() : OGLRenderQueue.getInstance();
-        rq.lock();
-        try {
-            rq.flushNow();
-        } finally {
-            rq.unlock();
         }
     }
 

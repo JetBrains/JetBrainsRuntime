@@ -22,8 +22,10 @@
 // questions.
 
 #include <assert.h>
+#include <stdbool.h>
+
 #include "VKUtil.h"
-#include "VKBase.h"
+#include "VKEnv.h"
 #include "VKPipelines.h"
 
 #define INCLUDE_BYTECODE
@@ -34,7 +36,7 @@
 #undef SHADER_ENTRY
 #undef BYTECODE_END
 
-inline void hash(uint32_t* result, int i) { // Good for hashing enums.
+static void hash(uint32_t* result, int i) { // Good for hashing enums.
     uint32_t x = (uint32_t) i;
     x = ((x >> 16U) ^ x) * 0x45d9f3bU;
     x = ((x >> 16U) ^ x) * 0x45d9f3bU;
@@ -45,16 +47,22 @@ static size_t pipelineDescriptorHash(const void* ptr) {
     const VKPipelineDescriptor* d = ptr;
     uint32_t h = 0U;
     hash(&h, d->stencilMode);
+    hash(&h, d->dstOpaque);
+    hash(&h, d->inAlphaType);
     hash(&h, d->composite);
     hash(&h, d->shader);
+    hash(&h, d->shaderVariant);
     hash(&h, d->topology);
     return (size_t) h;
 }
 static bool pipelineDescriptorEquals(const void* ap, const void* bp) {
     const VKPipelineDescriptor *a = ap, *b = bp;
     return a->stencilMode == b->stencilMode &&
+             a->dstOpaque == b->dstOpaque &&
+           a->inAlphaType == b->inAlphaType &&
              a->composite == b->composite &&
                 a->shader == b->shader &&
+         a->shaderVariant == b->shaderVariant &&
               a->topology == b->topology;
 }
 
@@ -100,14 +108,14 @@ static VKShaders* VKPipelines_CreateShaders(VKDevice* device) {
     return shaders;
 }
 
-#define MAKE_INPUT_STATE(NAME, TYPE, ...)                                                  \
+#define MAKE_INPUT_STATE(NAME, INPUT_RATE, TYPE, ...)                                      \
 const VkFormat INPUT_STATE_ATTRIBUTE_FORMATS_##NAME[] = { __VA_ARGS__ };                   \
 VkVertexInputAttributeDescription                                                          \
     INPUT_STATE_ATTRIBUTES_##NAME[SARRAY_COUNT_OF(INPUT_STATE_ATTRIBUTE_FORMATS_##NAME)];  \
 const VkVertexInputBindingDescription INPUT_STATE_BINDING_##NAME = {                       \
         .binding = 0,                                                                      \
         .stride = sizeof(TYPE),                                                            \
-        .inputRate = VK_VERTEX_INPUT_RATE_VERTEX                                           \
+        .inputRate = INPUT_RATE                                                            \
 };                                                                                         \
 const VkPipelineVertexInputStateCreateInfo INPUT_STATE_##NAME = {                          \
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,                \
@@ -124,26 +132,59 @@ for (uint32_t i = 0; i < SARRAY_COUNT_OF(INPUT_STATE_ATTRIBUTES_##NAME); i++) { 
         VKUtil_GetFormatGroup(INPUT_STATE_ATTRIBUTE_FORMATS_##NAME[i]).bytes;              \
 } if (sizeof(TYPE) != INPUT_STATE_BINDING_SIZE_##NAME) VK_FATAL_ERROR("Vertex size mismatch for input state " #NAME)
 
-static VkPipeline VKPipelines_CreatePipelines(VKRenderPassContext* renderPassContext, uint32_t count,
-                                              const VKPipelineDescriptor* descriptors) {
+static VKPipelineInfo VKPipelines_CreatePipelines(VKRenderPassContext* renderPassContext, uint32_t count,
+                                                  const VKPipelineDescriptor* descriptors) {
     assert(renderPassContext != NULL && renderPassContext->pipelineContext != NULL);
     assert(count > 0 && descriptors != NULL);
     VKPipelineContext* pipelineContext = renderPassContext->pipelineContext;
     VKDevice* device = pipelineContext->device;
     VKShaders* shaders = pipelineContext->shaders;
-    VKComposites* composites = &VKGE_graphics_environment()->composites;
+    VKComposites* composites = &VKEnv_GetInstance()->composites;
 
+    DECL_ARRAY(VKPipelineInfo, pipelineInfos, count);
     // Setup pipeline creation structs.
-    static const uint32_t MAX_DYNAMIC_STATES = 2;
+    #define MAX_DYNAMIC_STATES 2
     typedef struct {
         VkPipelineShaderStageCreateInfo createInfos[2]; // vert + frag
     } ShaderStages;
-    ShaderStages stages[count];
-    VkPipelineInputAssemblyStateCreateInfo inputAssemblyStates[count];
-    VkPipelineDepthStencilStateCreateInfo depthStencilStates[count];
-    VkPipelineDynamicStateCreateInfo dynamicStates[count];
-    VkDynamicState dynamicStateValues[count][MAX_DYNAMIC_STATES];
-    VkGraphicsPipelineCreateInfo createInfos[count];
+    DECL_ARRAY(ShaderStages, stages, count);
+    typedef struct {
+        uint32_t shaderVariant;
+        uint32_t shaderModifier;
+    } SpecializationData;
+    const VkSpecializationMapEntry SPECIALIZATION_ENTRIES[] = {
+        { .constantID = 0,  .offset = 0, .size = 4 },
+        { .constantID = 1,  .offset = 4, .size = 4 },
+    };
+    typedef struct {
+        VkSpecializationInfo info;
+        SpecializationData data;
+    } Specialization;
+    DECL_ARRAY(Specialization, specializations, count);
+    DECL_ARRAY(VkPipelineInputAssemblyStateCreateInfo, inputAssemblyStates, count);
+    DECL_ARRAY(VkPipelineDepthStencilStateCreateInfo, depthStencilStates, count);
+    DECL_ARRAY(VkPipelineDynamicStateCreateInfo, dynamicStates, count);
+    DECL_ARRAY_2D(VkDynamicState, dynamicStateValues, count, MAX_DYNAMIC_STATES);
+    DECL_ARRAY(VkGraphicsPipelineCreateInfo, createInfos, count);
+
+    void* rasterizationStatePNext = NULL;
+    VkPipelineRasterizationLineStateCreateInfoEXT lineRasterizationState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT,
+        .lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT
+    };
+    if (device->bresenhamLinesSupported) {
+        lineRasterizationState.pNext = rasterizationStatePNext;
+        rasterizationStatePNext = &lineRasterizationState;
+    }
+
+    const VkPipelineRasterizationStateCreateInfo rasterizationState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .pNext = rasterizationStatePNext,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = VK_CULL_MODE_NONE,
+        .lineWidth = 1.0f
+    };
+
     for (uint32_t i = 0; i < count; i++) {
         // Init default pipeline state. Some members are left uninitialized:
         // - pStages (but stageCount is set to 2)
@@ -153,20 +194,14 @@ static VkPipeline VKPipelines_CreatePipelines(VKRenderPassContext* renderPassCon
             .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
             .topology = descriptors[i].topology
         };
-        static const VkViewport viewport = {};
-        static const VkRect2D scissor = {};
+        static const VkViewport viewport = { 0 };
+        static const VkRect2D scissor = { 0 };
         static const VkPipelineViewportStateCreateInfo viewportState = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
             .viewportCount = 1,
             .pViewports = &viewport,
             .scissorCount = 1,
             .pScissors = &scissor
-        };
-        static const VkPipelineRasterizationStateCreateInfo rasterizationState = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-            .polygonMode = VK_POLYGON_MODE_FILL,
-            .cullMode = VK_CULL_MODE_NONE,
-            .lineWidth = 1.0f
         };
         static const VkPipelineMultisampleStateCreateInfo multisampleState = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
@@ -202,7 +237,6 @@ static VkPipeline VKPipelines_CreatePipelines(VKRenderPassContext* renderPassCon
             .pRasterizationState = &rasterizationState,
             .pMultisampleState = &multisampleState,
             .pDepthStencilState = &depthStencilStates[i],
-            .pColorBlendState = &VKComposites_GetState(composites, descriptors[i].composite)->blendState,
             .pDynamicState = &dynamicStates[i],
             .renderPass = renderPassContext->renderPass[descriptors[i].stencilMode != STENCIL_MODE_NONE],
             .subpass = 0,
@@ -212,39 +246,29 @@ static VkPipeline VKPipelines_CreatePipelines(VKRenderPassContext* renderPassCon
     }
 
     // Setup input states.
-    MAKE_INPUT_STATE(COLOR, VKColorVertex, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT);
-    MAKE_INPUT_STATE(MASK_FILL_COLOR, VKMaskFillColorVertex, VK_FORMAT_R32G32B32A32_SINT, VK_FORMAT_R32G32B32A32_SFLOAT);
-    MAKE_INPUT_STATE(BLIT, VKTxVertex, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32_SFLOAT);
-    MAKE_INPUT_STATE(CLIP, VKIntVertex, VK_FORMAT_R32G32_SINT);
+    MAKE_INPUT_STATE(PRIMITIVE, VK_VERTEX_INPUT_RATE_VERTEX, VKVertex, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32_UINT);
+    MAKE_INPUT_STATE(MASK_FILL, VK_VERTEX_INPUT_RATE_VERTEX, VKMaskFillVertex, VK_FORMAT_R32G32B32A32_SINT, VK_FORMAT_R32_UINT);
+    MAKE_INPUT_STATE(CLIP, VK_VERTEX_INPUT_RATE_VERTEX, VKIntVertex, VK_FORMAT_R32G32_SINT);
+    MAKE_INPUT_STATE(AA_PARALLELOGRAM, VK_VERTEX_INPUT_RATE_INSTANCE, VKParallelogramRingInstance, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32_UINT);
 
     for (uint32_t i = 0; i < count; i++) {
         // Setup shader-specific pipeline parameters.
-        switch (descriptors[i].shader) {
-        case SHADER_COLOR:
-            createInfos[i].pVertexInputState = &INPUT_STATE_COLOR;
-            createInfos[i].layout = pipelineContext->colorPipelineLayout;
-            stages[i] = (ShaderStages) {{ shaders->color_vert, shaders->color_frag }};
-            break;
-        case SHADER_MASK_FILL_COLOR:
-            createInfos[i].pVertexInputState = &INPUT_STATE_MASK_FILL_COLOR;
-            createInfos[i].layout = pipelineContext->maskFillPipelineLayout;
-            stages[i] = (ShaderStages) {{ shaders->mask_fill_color_vert, shaders->mask_fill_color_frag }};
-            break;
-        case SHADER_BLIT:
-            createInfos[i].pVertexInputState = &INPUT_STATE_BLIT;
-            createInfos[i].layout = pipelineContext->texturePipelineLayout;
-            stages[i] = (ShaderStages) {{ shaders->blit_vert, shaders->blit_frag }};
-            break;
-        case SHADER_CLIP:
+        VKShaderCoverageSource coverageSource = VKShader_GetCoverageSource(descriptors[i].shader);
+        VKShader baseShader = descriptors[i].shader & SHADER_ENUM_BASE_MASK;
+
+        if (baseShader == SHADER_CLIP) {
+            if (coverageSource != SHADER_COVERAGE_NONE) {
+                VK_FATAL_ERROR("Coverage not supported for SHADER_CLIP");
+            }
             createInfos[i].pVertexInputState = &INPUT_STATE_CLIP;
-            static const VkStencilOpState CLIP_STENCIL_OP = {
-                .failOp = VK_STENCIL_OP_REPLACE,
-                .passOp = VK_STENCIL_OP_REPLACE,
-                .compareOp = VK_COMPARE_OP_NEVER,
-                .compareMask = 0U,
-                .writeMask = 0xFFFFFFFFU,
-                .reference = CLIP_STENCIL_INCLUDE_VALUE
-            };
+            #define CLIP_STENCIL_OP { \
+                .failOp = VK_STENCIL_OP_REPLACE,\
+                .passOp = VK_STENCIL_OP_REPLACE, \
+                .compareOp = VK_COMPARE_OP_NEVER, \
+                .compareMask = 0U, \
+                .writeMask = 0xFFFFFFFFU, \
+                .reference = CLIP_STENCIL_INCLUDE_VALUE \
+            }
             static const VkPipelineDepthStencilStateCreateInfo CLIP_STENCIL_STATE = {
                 .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
                 .stencilTestEnable = VK_TRUE,
@@ -252,26 +276,98 @@ static VkPipeline VKPipelines_CreatePipelines(VKRenderPassContext* renderPassCon
                 .back = CLIP_STENCIL_OP
             };
             createInfos[i].pDepthStencilState = &CLIP_STENCIL_STATE;
-            createInfos[i].layout = pipelineContext->texturePipelineLayout;
+            createInfos[i].layout = pipelineContext->commonPipelineLayout;
             createInfos[i].stageCount = 1;
             stages[i] = (ShaderStages) {{ shaders->clip_vert }};
-            break;
-        default:
-            VK_FATAL_ERROR("Cannot create pipeline, unknown shader requested!");
+        } else {
+            VkPipelineShaderStageCreateInfo vertexShader;
+            switch (coverageSource) {
+            case SHADER_COVERAGE_NONE:
+                createInfos[i].pVertexInputState = &INPUT_STATE_PRIMITIVE;
+                vertexShader = shaders->primitive_vert;
+                break;
+            case SHADER_COVERAGE_MASK:
+                createInfos[i].pVertexInputState = &INPUT_STATE_MASK_FILL;
+                vertexShader = shaders->mask_fill_vert;
+                break;
+            case SHADER_COVERAGE_AA_PARALLELOGRAM:
+                createInfos[i].pVertexInputState = &INPUT_STATE_AA_PARALLELOGRAM;
+                vertexShader = shaders->aa_parallelogram_vert;
+                break;
+            default:
+                VK_FATAL_ERROR("Cannot create pipeline, unknown coverage source requested!");
+            }
+            VkPipelineShaderStageCreateInfo fragmentShader;
+            switch ((int) baseShader) {
+            case SHADER_COLOR:
+                fragmentShader = shaders->color_frag;
+                createInfos[i].layout = pipelineContext->maskFillPipelineLayout;
+                break;
+            case SHADER_GRADIENT:
+                fragmentShader = shaders->gradient_frag;
+                createInfos[i].layout = pipelineContext->maskFillPipelineLayout;
+                break;
+            case SHADER_GRADIENT_LINEAR_PUSH:
+                fragmentShader = shaders->gradient_linear_push_frag;
+                createInfos[i].layout = pipelineContext->maskFillPipelineLayout;
+                break;
+            case SHADER_GRADIENT_RADIAL_PUSH:
+                fragmentShader = shaders->gradient_radial_push_frag;
+                createInfos[i].layout = pipelineContext->maskFillPipelineLayout;
+                break;
+            case SHADER_TEXTURE:
+                fragmentShader = shaders->texture_frag;
+                createInfos[i].layout = pipelineContext->texturePipelineLayout;
+                break;
+            default:
+                VK_FATAL_ERROR("Cannot create pipeline, unknown shader requested!");
+            }
+            stages[i] = (ShaderStages) {{ vertexShader, fragmentShader }};
+        }
+
+        const VKCompositeState* compositeState =
+            VKComposites_GetState(composites, descriptors[i].composite, descriptors[i].dstOpaque);
+        createInfos[i].pColorBlendState = &compositeState->blendState;
+        pipelineInfos[i].outAlphaType = compositeState->outAlphaType;
+
+        specializations[i] = (Specialization) {
+            .info = {
+                .mapEntryCount = SARRAY_COUNT_OF(SPECIALIZATION_ENTRIES),
+                .pMapEntries = SPECIALIZATION_ENTRIES,
+                .dataSize = sizeof(SpecializationData),
+                .pData = &specializations[i].data
+            },
+            .data = {
+                .shaderVariant = (uint32_t)descriptors[i].shaderVariant,
+                .shaderModifier =
+                    (descriptors[i].inAlphaType << 0) |
+                    (pipelineInfos[i].outAlphaType << 1) |
+                    ((baseShader == SHADER_COLOR ? 1 : 0) << 2) |
+                    ((descriptors[i].composite == LOGIC_COMPOSITE_XOR ? 1 : 0) << 3) |
+                    ((uint32_t) coverageSource << 30)
+            }
+        };
+
+        for (uint32_t j = 0; j < createInfos[i].stageCount; j++) {
+            stages[i].createInfos[j].pSpecializationInfo = &specializations[i].info;
         }
         assert(createInfos[i].pDynamicState->dynamicStateCount <= MAX_DYNAMIC_STATES);
-        J2dRlsTraceLn(J2D_TRACE_INFO, "VKPipelines_CreatePipelines: stencilMode=%d, composite=%d, shader=%d, topology=%d",
-                descriptors[i].stencilMode, descriptors[i].composite, descriptors[i].shader, descriptors[i].topology);
+        J2dRlsTraceLn(J2D_TRACE_INFO, "VKPipelines_CreatePipelines: stencilMode=%d, dstOpaque=%d, composite=%d, shader=%d, topology=%d",
+                descriptors[i].stencilMode, descriptors[i].dstOpaque, descriptors[i].composite, descriptors[i].shader, descriptors[i].topology);
     }
 
     // Create pipelines.
     // TODO pipeline cache
-    VkPipeline pipelines[count];
+    DECL_ARRAY(VkPipeline, pipelines, count);
     VK_IF_ERROR(device->vkCreateGraphicsPipelines(device->handle, VK_NULL_HANDLE, count,
                                                   createInfos, NULL, pipelines)) VK_UNHANDLED_ERROR();
     J2dRlsTraceLn(J2D_TRACE_INFO, "VKPipelines_CreatePipelines: created %d pipelines", count);
-    for (uint32_t i = 0; i < count; ++i) MAP_AT(renderPassContext->pipelines, descriptors[i]) = pipelines[i];
-    return pipelines[0];
+    for (uint32_t i = 0; i < count; i++) {
+        pipelineInfos[i].pipeline = pipelines[i];
+        pipelineInfos[i].layout = createInfos[i].layout;
+        MAP_AT(renderPassContext->pipelines, descriptors[i]) = pipelineInfos[i];
+    }
+    return pipelineInfos[0];
 }
 
 static VkResult VKPipelines_InitRenderPasses(VKDevice* device, VKRenderPassContext* renderPassContext) {
@@ -333,8 +429,8 @@ static void VKPipelines_DestroyRenderPassContext(VKRenderPassContext* renderPass
     VKDevice* device = renderPassContext->pipelineContext->device;
     assert(device != NULL);
     for (const VKPipelineDescriptor* k = NULL; (k = MAP_NEXT_KEY(renderPassContext->pipelines, k)) != NULL;) {
-        VkPipeline pipeline = *MAP_FIND(renderPassContext->pipelines, *k);
-        device->vkDestroyPipeline(device->handle, pipeline, NULL);
+        const VKPipelineInfo* info = MAP_FIND(renderPassContext->pipelines, *k);
+        device->vkDestroyPipeline(device->handle, info->pipeline, NULL);
     }
     MAP_FREE(renderPassContext->pipelines);
     for (uint32_t i = 0; i < 2; i++) {
@@ -369,41 +465,28 @@ static VkResult VKPipelines_InitPipelineLayouts(VKDevice* device, VKPipelineCont
     assert(device != NULL && pipelines != NULL);
     VkResult result;
 
-    // We want all our pipelines to have same push constant range to ensure common state is compatible between pipelines.
-    VkPushConstantRange pushConstantRange = {
+    // We want all our pipelines to have the same push constant ranges to ensure a common state is compatible between pipelines.
+    VkPushConstantRange pushConstantRanges[] = {{
             .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
             .offset = 0,
             .size = sizeof(VKTransform)
-    };
+    }, {
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .offset = PUSH_CONSTANTS_OFFSET,
+            .size = PUSH_CONSTANTS_SIZE
+    }};
+
+    // Common pipeline.
     VkPipelineLayoutCreateInfo createInfo = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .setLayoutCount = 0,
-            .pushConstantRangeCount = 1,
-            .pPushConstantRanges = &pushConstantRange
+            .pushConstantRangeCount = SARRAY_COUNT_OF(pushConstantRanges),
+            .pPushConstantRanges = pushConstantRanges
     };
-    result = device->vkCreatePipelineLayout(device->handle, &createInfo, NULL, &pipelines->colorPipelineLayout);
+    result = device->vkCreatePipelineLayout(device->handle, &createInfo, NULL, &pipelines->commonPipelineLayout);
     VK_IF_ERROR(result) return result;
 
-    VkDescriptorSetLayoutBinding textureLayoutBinding = {
-            .binding = 0,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
-            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
-            .pImmutableSamplers = NULL
-    };
-    VkDescriptorSetLayoutCreateInfo textureDescriptorSetLayoutCreateInfo = {
-            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 1,
-            .pBindings = &textureLayoutBinding
-    };
-    result = device->vkCreateDescriptorSetLayout(device->handle, &textureDescriptorSetLayoutCreateInfo, NULL, &pipelines->textureDescriptorSetLayout);
-    VK_IF_ERROR(result) return result;
-
-    createInfo.setLayoutCount = 1;
-    createInfo.pSetLayouts = &pipelines->textureDescriptorSetLayout;
-    result = device->vkCreatePipelineLayout(device->handle, &createInfo, NULL, &pipelines->texturePipelineLayout);
-    VK_IF_ERROR(result) return result;
-
+    // Mask fill pipeline.
     VkDescriptorSetLayoutBinding maskBufferLayoutBinding = {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
@@ -424,6 +507,32 @@ static VkResult VKPipelines_InitPipelineLayouts(VKDevice* device, VKPipelineCont
     result = device->vkCreatePipelineLayout(device->handle, &createInfo, NULL, &pipelines->maskFillPipelineLayout);
     VK_IF_ERROR(result) return result;
 
+    // Texture pipeline.
+    VkDescriptorSetLayoutBinding textureLayoutBinding = {
+            .binding = 0,
+            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .pImmutableSamplers = NULL
+    };
+    VkDescriptorSetLayoutCreateInfo textureDescriptorSetLayoutCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .bindingCount = 1,
+            .pBindings = &textureLayoutBinding
+    };
+    result = device->vkCreateDescriptorSetLayout(device->handle, &textureDescriptorSetLayoutCreateInfo, NULL, &pipelines->textureDescriptorSetLayout);
+    VK_IF_ERROR(result) return result;
+
+    VkDescriptorSetLayout texturePaintDescriptorSetLayouts[] = {
+        pipelines->maskFillDescriptorSetLayout,
+        pipelines->textureDescriptorSetLayout,
+        pipelines->samplers.descriptorSetLayout
+    };
+    createInfo.setLayoutCount = SARRAY_COUNT_OF(texturePaintDescriptorSetLayouts);
+    createInfo.pSetLayouts = texturePaintDescriptorSetLayouts;
+    result = device->vkCreatePipelineLayout(device->handle, &createInfo, NULL, &pipelines->texturePipelineLayout);
+    VK_IF_ERROR(result) return result;
+
     return VK_SUCCESS;
 }
 
@@ -433,6 +542,12 @@ VKPipelineContext* VKPipelines_CreateContext(VKDevice* device) {
     VK_RUNTIME_ASSERT(pipelineContext);
     pipelineContext->device = device;
 
+    pipelineContext->samplers = VKSamplers_Create(device);
+    if (pipelineContext->samplers.descriptorPool == VK_NULL_HANDLE) {
+        VKPipelines_DestroyContext(pipelineContext);
+        return NULL;
+    }
+
     pipelineContext->shaders = VKPipelines_CreateShaders(device);
     if (pipelineContext->shaders == NULL) {
         VKPipelines_DestroyContext(pipelineContext);
@@ -440,20 +555,6 @@ VKPipelineContext* VKPipelines_CreateContext(VKDevice* device) {
     }
 
     VK_IF_ERROR(VKPipelines_InitPipelineLayouts(device, pipelineContext)) {
-        VKPipelines_DestroyContext(pipelineContext);
-        return NULL;
-    }
-
-    // Create sampler.
-    VkSamplerCreateInfo samplerCreateInfo = {
-            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-            .magFilter = VK_FILTER_LINEAR,
-            .minFilter = VK_FILTER_LINEAR,
-            .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-            .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-            .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT
-    };
-    VK_IF_ERROR(device->vkCreateSampler(device->handle, &samplerCreateInfo, NULL, &pipelineContext->linearRepeatSampler)) {
         VKPipelines_DestroyContext(pipelineContext);
         return NULL;
     }
@@ -467,19 +568,20 @@ void VKPipelines_DestroyContext(VKPipelineContext* pipelineContext) {
     VKDevice* device = pipelineContext->device;
     assert(device != NULL);
 
-    for (uint32_t i = 0; i < ARRAY_SIZE(pipelineContext->renderPassContexts); i++) {
-        VKPipelines_DestroyRenderPassContext(pipelineContext->renderPassContexts[i]);
+    for (uint32_t i = 0; i < pipelineContext->renderPassContexts.size; i++) {
+        VKPipelines_DestroyRenderPassContext(pipelineContext->renderPassContexts.data[i]);
     }
     ARRAY_FREE(pipelineContext->renderPassContexts);
 
     VKPipelines_DestroyShaders(device, pipelineContext->shaders);
-    device->vkDestroySampler(device->handle, pipelineContext->linearRepeatSampler, NULL);
 
-    device->vkDestroyPipelineLayout(device->handle, pipelineContext->colorPipelineLayout, NULL);
+    device->vkDestroyPipelineLayout(device->handle, pipelineContext->commonPipelineLayout, NULL);
     device->vkDestroyPipelineLayout(device->handle, pipelineContext->texturePipelineLayout, NULL);
     device->vkDestroyDescriptorSetLayout(device->handle, pipelineContext->textureDescriptorSetLayout, NULL);
     device->vkDestroyPipelineLayout(device->handle, pipelineContext->maskFillPipelineLayout, NULL);
     device->vkDestroyDescriptorSetLayout(device->handle, pipelineContext->maskFillDescriptorSetLayout, NULL);
+
+    VKSamplers_Destroy(device, pipelineContext->samplers);
 
     J2dRlsTraceLn(J2D_TRACE_INFO, "VKPipelines_DestroyContext(%p)", pipelineContext);
     free(pipelineContext);
@@ -487,9 +589,9 @@ void VKPipelines_DestroyContext(VKPipelineContext* pipelineContext) {
 
 VKRenderPassContext* VKPipelines_GetRenderPassContext(VKPipelineContext* pipelineContext, VkFormat format) {
     assert(pipelineContext != NULL && pipelineContext->device != NULL);
-    for (uint32_t i = 0; i < ARRAY_SIZE(pipelineContext->renderPassContexts); i++) {
-        if (pipelineContext->renderPassContexts[i]->format == format) {
-            return pipelineContext->renderPassContexts[i];
+    for (uint32_t i = 0; i < pipelineContext->renderPassContexts.size; i++) {
+        if (pipelineContext->renderPassContexts.data[i]->format == format) {
+            return pipelineContext->renderPassContexts.data[i];
         }
     }
     // Not found, create.
@@ -498,11 +600,11 @@ VKRenderPassContext* VKPipelines_GetRenderPassContext(VKPipelineContext* pipelin
     return renderPassContext;
 }
 
-VkPipeline VKPipelines_GetPipeline(VKRenderPassContext* renderPassContext, VKPipelineDescriptor descriptor) {
+VKPipelineInfo VKPipelines_GetPipelineInfo(VKRenderPassContext* renderPassContext, VKPipelineDescriptor descriptor) {
     assert(renderPassContext != NULL);
-    VkPipeline pipeline = MAP_AT(renderPassContext->pipelines, descriptor);
-    if (pipeline == VK_NULL_HANDLE) {
-        pipeline = VKPipelines_CreatePipelines(renderPassContext, 1, &descriptor);
+    VKPipelineInfo info = MAP_AT(renderPassContext->pipelines, descriptor);
+    if (info.pipeline == VK_NULL_HANDLE) {
+        info = VKPipelines_CreatePipelines(renderPassContext, 1, &descriptor);
     }
-    return pipeline;
+    return info;
 }

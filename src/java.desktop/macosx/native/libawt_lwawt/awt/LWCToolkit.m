@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2025, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -54,6 +54,19 @@
 #define SCROLL_PHASE_CONTINUED 3
 #define SCROLL_PHASE_MOMENTUM_BEGAN 4
 #define SCROLL_PHASE_ENDED 5
+
+/* RunLoop run max duration = 4 millis */
+#define RUN_LOOP_TICK           (0.004)
+/* RunLoop critical run max duration = 1 millis */
+#define RUN_LOOP_TICK_CRITICAL  (0.001)
+
+/* max wait timeout for AWTRunLoop > 10s */
+#define WAIT_TIMEOUT_LIMIT      (13.333)
+
+/* power transition period = 10s */
+#define PWM_TRANSITION_PERIOD   (10.000)
+
+#define TRACE_RUN_LOOP  0
 
 int gNumberOfButtons;
 jint* gButtonDownMasks;
@@ -583,50 +596,96 @@ JNI_COCOA_EXIT(env);
  * Signature: (JZZI)Z
  */
 JNIEXPORT jboolean JNICALL Java_sun_lwawt_macosx_LWCToolkit_doAWTRunLoopImpl
-(JNIEnv *env, jclass clz, jlong mediator, jboolean processEvents, jboolean inAWT, jint timeoutSeconds/*(-1) for infinite*/)
+(JNIEnv *env, jclass clz, jlong mediator, jboolean processEvents, jboolean inAWT, jdouble timeoutSeconds/*(<=0.0>) for infinite*/)
 {
     AWT_ASSERT_APPKIT_THREAD;
     jboolean result = JNI_TRUE;
 JNI_COCOA_ENTER(env);
 
+    /* defensive programming (should not happen) */
+    if ([ThreadUtilities blockingMainThread]) {
+        NSLog(@"LWCToolkit_doAWTRunLoopImpl: invalid state: blockingMainThread = YES !");
+        return JNI_FALSE;
+    }
+
     AWTRunLoopObject* mediatorObject = (AWTRunLoopObject*)jlong_to_ptr(mediator);
 
-    if (mediatorObject == nil) return JNI_TRUE;
+    if (mediatorObject == nil) {
+        return JNI_TRUE;
+    }
 
-    NSDate *date = timeoutSeconds > 0 ? [NSDate dateWithTimeIntervalSinceNow:timeoutSeconds] : nil;
+    /*
+     * 2025.02: infinite timeout means possible deadlocks or freezes may happen.
+     * To ensure responsiveness, infinite is limited to a huge delay (~10s)
+     */
+    if ((timeoutSeconds <= 0.0) || (timeoutSeconds > WAIT_TIMEOUT_LIMIT)) {
+        timeoutSeconds = WAIT_TIMEOUT_LIMIT;
+    }
+
+    NSDate *timeoutDate = [NSDate dateWithTimeIntervalSinceNow:timeoutSeconds];
+    if (TRACE_RUN_LOOP) {
+        NSLog(@"LWCToolkit_doAWTRunLoopImpl: timeoutDate = %s", [[timeoutDate description] UTF8String]);
+        NSLog(@"LWCToolkit_doAWTRunLoopImpl: processEvents = %d", processEvents);
+    }
+    NSRunLoopMode criticalRunMode = [ThreadUtilities criticalRunLoopMode];
+    NSRunLoopMode runMode = inAWT ? [ThreadUtilities javaRunLoopMode] : NSDefaultRunLoopMode;
+    if (TRACE_RUN_LOOP) NSLog(@"LWCToolkit_doAWTRunLoopImpl: runMode = %@", runMode);
 
     // Don't use acceptInputForMode because that doesn't setup autorelease pools properly
     BOOL isRunning = true;
-    while (![mediatorObject shouldEndRunLoop] && isRunning) {
-        isRunning = [[NSRunLoop currentRunLoop] runMode:(inAWT ? [ThreadUtilities javaRunLoopMode] : NSDefaultRunLoopMode)
-                                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.010]];
+    NSDate *deadlineDate = nil;
 
-        if (date != nil) {
-            NSDate *now = [[NSDate alloc] init];
-            if ([date compare:(now)] == NSOrderedAscending) result = JNI_FALSE;
+    while (![mediatorObject shouldEndRunLoop] && isRunning) {
+        // always process critical events:
+        // Check every few ms at least:
+        deadlineDate = [NSDate dateWithTimeIntervalSinceNow:RUN_LOOP_TICK_CRITICAL];
+
+        // Runs the loop once, blocking for input in the specified mode until the deadline date:
+        BOOL hasRunCritical = [[NSRunLoop currentRunLoop] runMode:criticalRunMode beforeDate:deadlineDate];
+        [deadlineDate release];
+        if (TRACE_RUN_LOOP) NSLog(@"LWCToolkit_doAWTRunLoopImpl: hasRunCritical = %d", hasRunCritical);
+
+        // Check every few ms at least:
+        deadlineDate = [NSDate dateWithTimeIntervalSinceNow:RUN_LOOP_TICK];
+
+        // Runs the loop once, blocking for input in the specified mode until the deadline date:
+        isRunning = [[NSRunLoop currentRunLoop] runMode:runMode beforeDate:deadlineDate];
+        [deadlineDate release];
+        if (TRACE_RUN_LOOP) NSLog(@"LWCToolkit_doAWTRunLoopImpl: isRunning = %d", isRunning);
+
+        NSDate *now = [[NSDate alloc] init];
+        if ([timeoutDate compare:(now)] == NSOrderedAscending) {
             [now release];
-            if (result == JNI_FALSE) break;
+            result = JNI_FALSE;
+            break;
         }
+        [now release];
 
         if (processEvents) {
-            //We do not spin a runloop here as date is nil, so does not matter which mode to use
+            // We do not spin a runloop here as date is nil, so does not matter which mode to use
             // Processing all events excluding NSApplicationDefined which need to be processed
             // on the main loop only (those events are intended for disposing resources)
-            NSEvent *event;
-            if ((event = [NSApp nextEventMatchingMask:(NSAnyEventMask & ~NSApplicationDefinedMask)
-                                           untilDate:nil
-                                              inMode:NSDefaultRunLoopMode
-                                             dequeue:YES]) != nil) {
+            NSEvent *event = [NSApp nextEventMatchingMask:(NSAnyEventMask & ~NSApplicationDefinedMask)
+                                                untilDate:nil
+                                                   inMode:NSDefaultRunLoopMode
+                                                  dequeue:YES];
+            if (event != nil) {
                 if ([event.window isKindOfClass:[AWTWindow_Normal class]]) {
                     // Filter only events from AWTWindow (to skip events from ScreenMenu)
                     // See https://youtrack.jetbrains.com/issue/IDEA-305287/Implement-non-blocking-ScreenMenu.invokeOpenLater#focus=Comments-27-6614719.0-0
+                    if (TRACE_RUN_LOOP) NSLog(@"LWCToolkit_doAWTRunLoopImpl: send event = %@", event);
                     [NSApp sendEvent:event];
+                } else {
+                    if (TRACE_RUN_LOOP) NSLog(@"LWCToolkit_doAWTRunLoopImpl: discarded event = %@", event);
                 }
             }
-
         }
-    }
+    } // while loop
+
+    [timeoutDate release];
     [mediatorObject release];
+
+    if (TRACE_RUN_LOOP) NSLog(@"LWCToolkit_doAWTRunLoopImpl: exit result = %d", result);
 JNI_COCOA_EXIT(env);
 
     return result;
@@ -641,6 +700,37 @@ JNIEXPORT jboolean JNICALL Java_sun_lwawt_macosx_LWCToolkit_isBlockingEventDispa
         (JNIEnv *env, jclass clz)
 {
     return ThreadUtilities.blockingEventDispatchThread;
+}
+
+/*
+ * Class:     sun_lwawt_macosx_LWCToolkit
+ * Method:    isBlockingMainThread
+ * Signature: ()Z
+ */
+JNIEXPORT jboolean JNICALL Java_sun_lwawt_macosx_LWCToolkit_isBlockingMainThread
+        (JNIEnv *env, jclass clz)
+{
+    return [ThreadUtilities blockingMainThread];
+}
+
+/*
+ * Class:     sun_lwawt_macosx_LWCToolkit
+ * Method:    getThreadTraceContexts
+ * Signature: (Ljava/lang/String)
+ */
+JNIEXPORT jstring JNICALL Java_sun_lwawt_macosx_LWCToolkit_getThreadTraceContexts
+        (JNIEnv *env, jclass clz)
+{
+JNI_COCOA_ENTER(env);
+
+    // Convert NSString* to JavaString
+    NSString* result = [ThreadUtilities getThreadTraceContexts];
+
+    jstring javaString = (*env)->NewStringUTF(env, result.UTF8String);
+    [result release];
+    return javaString;
+
+JNI_COCOA_EXIT(env);
 }
 
 /*

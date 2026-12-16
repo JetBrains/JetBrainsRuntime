@@ -150,6 +150,7 @@ import sun.awt.util.PerformanceLogger;
 import sun.awt.util.ThreadGroupUtils;
 import sun.font.FontConfigManager;
 import sun.java2d.SunGraphicsEnvironment;
+import sun.java2d.vulkan.VKEnv;
 import sun.print.PrintJob2D;
 import sun.util.logging.PlatformLogger;
 
@@ -547,7 +548,31 @@ public final class XToolkit extends UNIXToolkit implements Runnable {
         MotifColorUtilities.loadSystemColors(systemColors);
     }
 
+    @Override
+    public boolean needUpdateWindow() {
+        return VKEnv.isPresentationEnabled();
+    }
 
+    @Override
+    public boolean needUpdateWindowAfterPaint() {
+        return VKEnv.isPresentationEnabled();
+    }
+
+    // Present the nearest heavyweight ancestor's surface (might be `c` itself).
+    // On XToolkit, every heavyweight is an XWindow with its own surface, including `Canvas`es.
+    // WLToolkit's heavyweights always draw on the window's surface, so this logic is not used there.
+    @Override
+    public void flushOnscreenGraphics(Component c) {
+        Component h = getHeavyweightComponent(c);
+        if (h == null) {
+            return;
+        }
+        synchronized (h.getTreeLock()) {
+            if (AWTAccessor.getComponentAccessor().getPeer(h) instanceof XWindow window) {
+                window.commitSurface();
+            }
+        }
+    }
 
     static void initUIDefaults() {
         try {
@@ -3002,5 +3027,15 @@ public final class XToolkit extends UNIXToolkit implements Runnable {
             isXWayland = getEnv("WAYLAND_DISPLAY") != null;
         }
         return isXWayland;
+    }
+
+    /**
+     * Checks if the window manager supports _NET_WM_MOVERESIZE protocol.
+     *
+     * @return {@code true} if _NET_WM_MOVERESIZE is supported by the
+     * window manager and false otherwise.
+     */
+    boolean isWindowMoveSupported() {
+        return XWM.isWMMoveResizeSupported();
     }
 }

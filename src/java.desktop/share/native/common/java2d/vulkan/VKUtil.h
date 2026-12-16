@@ -24,11 +24,12 @@
 #ifndef VKUtil_h_Included
 #define VKUtil_h_Included
 #include <stdlib.h>
-#include <vulkan/vulkan.h>
+#include <stdalign.h>
 #include <Trace.h>
-#include "awt.h"
 #include "jni_util.h"
 #include "VKTypes.h"
+
+extern JavaVM *jvm;
 
 // VK_DEBUG_RANDOM may be used to randomly tune some parameters and turn off some features,
 // which would allow to cover wider range of scenarios and catch configuration-specific errors early.
@@ -43,8 +44,8 @@
 #endif
 
 // Useful logging & result checking macros
-void VKUtil_LogResultError(const char* string, VkResult result);
-inline VkBool32 VKUtil_CheckError(VkResult result, const char* errorMessage) {
+JNIEXPORT void VKUtil_LogResultError(const char* string, VkResult result);
+static inline VkBool32 VKUtil_CheckError(VkResult result, const char* errorMessage) {
     if (result != VK_SUCCESS) {
         VKUtil_LogResultError(errorMessage, result);
         return VK_TRUE;
@@ -69,10 +70,15 @@ inline VkBool32 VKUtil_CheckError(VkResult result, const char* errorMessage) {
 #define C_ARRAY_UTIL_ALLOCATION_FAILED() VK_FATAL_ERROR("CArrayUtil allocation failed")
 #include "CArrayUtil.h"
 
-#define VK_ID_TRANSFORM ((VKTransform)\
-    {1.0f, 0.0f, 0.0f,                \
-     0.0f, 1.0f, 0.0f})
+typedef ARRAY(pchar) pchar_array_t;
+typedef ARRAY(jint) jint_array_t;
+
+#define J2D_VK_ID_TRANSFORM_INITIALIZER      \
+    {1.0f, 0.0f, 0.0f,  \
+     0.0f, 1.0f, 0.0f}
 //   0.0f, 0.0f, 1.0f  -- omitted values
+
+#define J2D_VK_ID_TRANSFORM ((VKTransform) J2D_VK_ID_TRANSFORM_INITIALIZER)
 
 #define VK_IS_NEQ_TRANSFORM(PA, PB) \
     ((PA)->m00 != (PB)->m00 ||     \
@@ -106,9 +112,15 @@ typedef enum {
  */
 typedef struct {
     VkFormat              aliases[FORMAT_ALIAS_COUNT];
-    uint                  bytes;
+    uint32_t              bytes;
     VkImageAspectFlagBits aspect;
 } FormatGroup;
+
+typedef struct {
+    uint32_t barrierCount;
+    VkPipelineStageFlags srcStages;
+    VkPipelineStageFlags dstStages;
+} VKBarrierBatch;
 
 /**
  * Vulkan expects linear colors.
@@ -121,7 +133,12 @@ typedef struct {
  * Note: we receive colors from Java with straight (non-premultiplied) alpha, which is done to prevent precision loss.
  * This is controlled by PixelConverter parameter of SurfaceType, see VKSurfaceData.java.
  */
-Color VKUtil_DecodeJavaColor(uint32_t color);
+Color VKUtil_DecodeJavaColor(uint32_t color, AlphaType alphaType);
+
+/**
+ * Get floating-point RGBA color components with specified AlphaType.
+ */
+RGBA VKUtil_GetRGBA(Color color, AlphaType alphaType);
 
 /**
  * Integer log2, the same as index of highest set bit.
@@ -138,6 +155,20 @@ FormatGroup VKUtil_GetFormatGroup(VkFormat format);
  */
 void VKUtil_ConcatenateTransform(VKTransform* dst, const VKTransform* src);
 
+/**
+ * Make a transform that maps the rectangle `from` to the rectangle `to` and return VK_TRUE.
+ * If `from` is a degenerate rectangle, return VK_FALSE instead without modifying `out`.
+ */
+VkBool32 VKUtil_MakeRectToRectTransform(float fromX1, float fromY1, float fromX2, float fromY2,
+                                        float toX1, float toY1, float toX2, float toY2,
+                                        VKTransform* out);
+
+/**
+ * Invert the transform and return VK_TRUE.
+ * If the transform is degenerate (rank <= 1), return VK_FALSE instead without modifying `t`.
+ */
+VkBool32 VKUtil_InvertTransform(VKTransform* t);
+
 /*
  * The following macros allow the caller to return (or continue) if the
  * provided value is NULL.  (The strange else clause is included below to
@@ -151,5 +182,9 @@ void VKUtil_ConcatenateTransform(VKTransform* dst, const VKTransform* src);
     } else do { } while (0)
 #define RETURN_IF_NULL(value)   ACT_IF_NULL(return, value)
 #define CONTINUE_IF_NULL(value) ACT_IF_NULL(continue, value)
+
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define J2D_VK_LITTLE_ENDIAN 1
+#endif
 
 #endif //VKUtil_h_Included

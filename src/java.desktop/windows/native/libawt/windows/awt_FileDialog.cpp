@@ -29,6 +29,7 @@
 #include "awt_Dialog.h"
 #include "awt_Toolkit.h"
 #include "ComCtl32Util.h"
+#include "com_jetbrains_desktop_JBRFileDialog.h"
 #include <commdlg.h>
 #include <cderr.h>
 #include <shlobj.h>
@@ -53,6 +54,13 @@ jfieldID AwtFileDialog::modeID;
 jfieldID AwtFileDialog::dirID;
 jfieldID AwtFileDialog::fileID;
 jfieldID AwtFileDialog::filterID;
+jfieldID AwtFileDialog::jbrDialogID;
+jfieldID AwtFileDialog::openButtonTextID;
+jfieldID AwtFileDialog::selectFolderButtonTextID;
+jfieldID AwtFileDialog::allFilesFilterDescriptionID;
+jfieldID AwtFileDialog::fileFilterDescriptionID;
+jfieldID AwtFileDialog::fileFilterExtensionsID;
+jfieldID AwtFileDialog::hintsID;
 
 class CoTaskStringHolder {
 public:
@@ -139,9 +147,9 @@ class SmartHolder : public SmartHolderBase<T> {
 template <typename T>
 class SmartHolder<T[]> : public SmartHolderBase<T> {
     virtual void Clean() {
-        if (m_pointer) {
-            delete [] m_pointer;
-            m_pointer = NULL;
+        if (this->m_pointer) {
+            delete [] this->m_pointer;
+            this->m_pointer = NULL;
         }
     }
 };
@@ -151,8 +159,6 @@ class SmartHolder<T[]> : public SmartHolderBase<T> {
 static TCHAR s_fileFilterString[MAX_FILTER_STRING];
 /* Non-localized suffix of the filter string */
 static const TCHAR s_additionalString[] = TEXT(" (*.*)\0*.*\0");
-static SmartHolder<COMDLG_FILTERSPEC> s_fileFilterSpec;
-static UINT s_fileFilterCount;
 
 // Default limit of the output buffer.
 #define SINGLE_MODE_BUFFER_LIMIT     MAX_PATH+1
@@ -169,36 +175,6 @@ _COM_SMARTPTR_TYPEDEF(IShellItemArray, __uuidof(IShellItemArray));
 _COM_SMARTPTR_TYPEDEF(IOleWindowPtr, __uuidof(IOleWindowPtr));
 
 /***********************************************************************/
-
-COMDLG_FILTERSPEC *CreateFilterSpec(UINT *count) {
-    UINT filterCount = 0;
-    for (UINT index = 0; index < MAX_FILTER_STRING - 1; index++) {
-        if (s_fileFilterString[index] == _T('\0')) {
-            filterCount++;
-            if (s_fileFilterString[index + 1] == _T('\0'))
-                break;
-        }
-    }
-    filterCount /= 2;
-    COMDLG_FILTERSPEC *filterSpec = new COMDLG_FILTERSPEC[filterCount];
-    UINT currentIndex = 0;
-    TCHAR *currentStart = s_fileFilterString;
-    for (UINT index = 0; index < MAX_FILTER_STRING - 1; index++) {
-        if (s_fileFilterString[index] == _T('\0')) {
-            if (currentIndex & 1) {
-                filterSpec[currentIndex / 2].pszSpec = currentStart;
-            } else {
-                filterSpec[currentIndex / 2].pszName = currentStart;
-            }
-            currentStart = s_fileFilterString + index + 1;
-            currentIndex++;
-            if (s_fileFilterString[index + 1] == _T('\0'))
-                break;
-        }
-    }
-    *count = filterCount;
-    return filterSpec;
-}
 
 void
 AwtFileDialog::Initialize(JNIEnv *env, jstring filterDescription)
@@ -221,7 +197,6 @@ AwtFileDialog::Initialize(JNIEnv *env, jstring filterDescription)
     }
     DASSERT(s + sizeof(s_additionalString) < s_fileFilterString + MAX_FILTER_STRING);
     memcpy(s, s_additionalString, sizeof(s_additionalString));
-    s_fileFilterSpec.Attach(CreateFilterSpec(&s_fileFilterCount));
 }
 
 LRESULT CALLBACK FileDialogWndProc(HWND hWnd, UINT message,
@@ -369,13 +344,69 @@ struct FileDialogData {
     SmartHolder<TCHAR[]> result;
     UINT resultSize;
     jobject peer;
+    BOOL ignoreCustomizations;
+
+    // Whether the container folder of the current item should be used irregardless of the dialog result.
+    BOOL forceUseContainerFolder;
+
+    SmartHolder<WCHAR[]> openButtonText;
+    SmartHolder<WCHAR[]> selectFolderButtonText;
+
+    // Last observed value of the "File name" text box before user entered or selected a directory; kept for checking in
+    // some of the routines which have to behave differently in case user never touched the file name box.
+    CoTaskStringHolder lastIgnoredFileName;
 };
+
+bool SkipSelectedResults(FileDialogData *data) {
+    // Usually, when the "Open" / "Select Folder" button is pressed, we should close the file dialog (sometimes do it
+    // forcibly, because IFileDialog doesn't always thinks it should accept currently selected items, even if the dialog
+    // logic advices it should).
+    //
+    // But there's one case when we shouldn't: when the user has pasted a directory path into the "File name" text box,
+    // we should navigate to the directory entered instead of closing the dialog. This check guarantees we won't close
+    // the dialog if a directory path is pasted.
+    OLE_TRY
+        IFileDialogPtr fileDialog = data->fileDialog;
+
+        CoTaskStringHolder currentFileName;
+        OLE_HRT(fileDialog->GetFileName(&currentFileName));
+        if (_tcslen(currentFileName) == 0 || wcscmp(currentFileName, data->lastIgnoredFileName) == 0) {
+            return false; // do not skip anything if there's no file name entered
+        }
+
+        IFileOpenDialogPtr fileOpenDialog = nullptr;
+        IShellItemArrayPtr psia = nullptr;
+        OLE_HRT(fileDialog->QueryInterface(IID_PPV_ARGS(&fileOpenDialog)))
+        if (FAILED(fileOpenDialog->GetSelectedItems(&psia))) {
+            return false; // not a real path entered (thus it couldn't be resolved): don't skip anything
+        }
+
+        DWORD itemsCount = 0;
+        OLE_HRT(psia->GetCount(&itemsCount));
+        if (itemsCount != 1) {
+            return false; // zero or multiple items selected for some reason: fall back to default flow
+        }
+
+        IShellItemPtr singleItem = nullptr;
+        OLE_HRT(psia->GetItemAt(0, &singleItem));
+
+        SFGAOF attributes = 0;
+        bool isFolder = singleItem->GetAttributes(SFGAO_FOLDER, &attributes) == S_OK;
+        if (isFolder) {
+            // There's a folder name or path written in the file name text box: skip result selection, then.
+            return true;
+        }
+    OLE_CATCH
+
+    // Skip selected results (and fall back to default dialog logic) in case of any error.
+    return true;
+}
 
 HRESULT GetSelectedResults(FileDialogData *data) {
     OLE_TRY
 
     IFileOpenDialogPtr fileOpenDialog;
-    UINT currentOffset = 0;
+    size_t currentOffset = 0;
     IShellItemArrayPtr psia;
     DWORD itemsCount;
 
@@ -417,6 +448,39 @@ HRESULT GetSelectedResults(FileDialogData *data) {
     OLE_RETURN_HR
 }
 
+bool ShouldForceCloseDialogOnApply(FileDialogData *data) {
+    // We shouldn't force-close the dialog if we aren't in the force-close mode, or if we're in the folder picker mode:
+    if (!data->forceUseContainerFolder) return false;
+    if (data->ignoreCustomizations) return false;
+
+    IFileDialogPtr fileDialog = data->fileDialog;
+
+    OLE_TRY
+        // We should force-close the dialog on Enter, if there's nothing entered into the file name box:
+        CoTaskStringHolder currentFileName;
+        OLE_HRT(fileDialog->GetFileName(&currentFileName));
+        if (_tcslen(currentFileName) == 0 || wcscmp(currentFileName, data->lastIgnoredFileName) == 0) {
+            return true;
+        }
+
+        // If there's something entered into the file name box, then we should only force-close the dialog if it
+        // corresponds to a real file; otherwise, the user was probably looking for a file filter (e.g. entered
+        // "*.xml"), so we shouldn't close the dialog.
+        //
+        // To detect it, check the selected item list: if it's unavailable, it means that the item entered isn't an
+        // existing one.
+        IFileOpenDialogPtr fileOpenDialog;
+        IShellItemArrayPtr psia;
+        OLE_HRT(fileDialog->QueryInterface(IID_PPV_ARGS(&fileOpenDialog)))
+        if (FAILED(fileOpenDialog->GetSelectedItems(&psia))) {
+            return false;
+        }
+    OLE_CATCH
+
+    // Don't close the dialog: this will assume default behavior, as if no customization were applied.
+    return false;
+}
+
 LRESULT CALLBACK
 FileDialogSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
 {
@@ -429,13 +493,29 @@ FileDialogSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_
     switch (uMsg) {
         case WM_COMMAND: {
             if (HIWORD(wParam) == BN_CLICKED && LOWORD(wParam) == IDOK) {
-                OLE_TRY
-                OLE_HRT(GetSelectedResults((FileDialogData*) dwRefData));
-                OLE_CATCH
+                FileDialogData *data = (FileDialogData*) dwRefData;
+                if (!data->ignoreCustomizations) {
+                    OLE_TRY
+                        if (!SkipSelectedResults(data)) {
+                            OLE_HRT(GetSelectedResults(data));
+                        }
+                    OLE_CATCH
+
+                    // Force to close the dialog even if there's no item selected, but we're in the forceUseContainerFolder
+                    // mode.
+                    if (ShouldForceCloseDialogOnApply(data)) {
+                        DestroyWindow(hWnd);
+                    }
+                }
             }
             if (LOWORD(wParam) == IDCANCEL) {
                 jobject peer = (jobject) (::GetProp(hWnd, ModalDialogPeerProp));
                 env->CallVoidMethod(peer, AwtFileDialog::setHWndMID, (jlong) 0);
+
+                FileDialogData *data = (FileDialogData*) dwRefData;
+                if (!data->ignoreCustomizations) {
+                    data->forceUseContainerFolder = FALSE; // disable mode on cancel
+                }
             }
             break;
         }
@@ -491,21 +571,72 @@ public:
             InitDialog(fileDialog);
             m_activated = true;
         }
+
+        OLE_TRY
+            if (!data->ignoreCustomizations) {
+                IShellItemPtr folder = nullptr;
+                OLE_HRT(fileDialog->GetFolder(&folder));
+                CoTaskStringHolder filePath;
+                OLE_HRT(folder->GetDisplayName(SIGDN_FILESYSPATH, &filePath));
+                size_t filePathLength = _tcslen(filePath);
+                data->result.Attach(new TCHAR[filePathLength + 1]);
+                _tcscpy_s(data->result, filePathLength + 1, filePath);
+                data->resultSize = (UINT)(filePathLength + 1);
+
+                CoTaskStringHolder fileName;
+                OLE_HRT(fileDialog->GetFileName(&fileName));
+                data->lastIgnoredFileName = fileName;
+
+                OLE_HRT(fileDialog->SetOkButtonLabel(data->selectFolderButtonText));
+                data->forceUseContainerFolder = TRUE;
+            }
+        OLE_CATCH
+
         return S_OK;
     };
 
     IFACEMETHODIMP OnFileOk(IFileDialog *) {
-        if (!data->result) {
-            OLE_TRY
+        OLE_TRY
             OLE_HRT(GetSelectedResults(data));
-            OLE_CATCH
-        }
+        OLE_CATCH
+
+        // Since the user has chosen a file, reset the forceUseContainerFolder mode.
+        data->forceUseContainerFolder = FALSE;
+
         return S_OK;
     };
 
     IFACEMETHODIMP OnFolderChanging(IFileDialog *, IShellItem *) { return S_OK; };
     IFACEMETHODIMP OnHelp(IFileDialog *) { return S_OK; };
-    IFACEMETHODIMP OnSelectionChange(IFileDialog *) { return S_OK; };
+    IFACEMETHODIMP OnSelectionChange(IFileDialog *fileDialog) {
+        OLE_TRY
+            if (!data->ignoreCustomizations) {
+                IShellItemPtr currentSelection = NULL;
+                OLE_HRT(fileDialog->GetCurrentSelection(&currentSelection));
+                SFGAOF att = 0;
+                bool isFolder = currentSelection->GetAttributes(SFGAO_FOLDER, &att) == S_OK;
+
+                LPCWSTR buttonLabel = nullptr;
+                if (isFolder) {
+                    buttonLabel = data->selectFolderButtonText ? (WCHAR*) data->selectFolderButtonText : L"Select Folder";
+                } else {
+                    buttonLabel = data->openButtonText ? (WCHAR*) data->openButtonText : L"Open";
+                }
+                OLE_HRT(fileDialog->SetOkButtonLabel(buttonLabel));
+
+                // Since we have an item selected, we're no more in the forceUseContainerFolder mode.
+                data->forceUseContainerFolder = FALSE;
+
+                if (isFolder) {
+                    CoTaskStringHolder fileName;
+                    OLE_HRT(fileDialog->GetFileName(&fileName));
+                    data->lastIgnoredFileName = fileName;
+                }
+            }
+        OLE_CATCH
+
+        return S_OK;
+    };
     IFACEMETHODIMP OnShareViolation(IFileDialog *, IShellItem *, FDE_SHAREVIOLATION_RESPONSE *) { return S_OK; };
     IFACEMETHODIMP OnTypeChange(IFileDialog *pfd) { return S_OK; };
     IFACEMETHODIMP OnOverwrite(IFileDialog *, IShellItem *, FDE_OVERWRITE_RESPONSE *) { return S_OK; };
@@ -579,14 +710,29 @@ HRESULT CreateShellItem(LPTSTR path, IShellItemPtr& shellItem) {
     return ::SHCreateItemInKnownFolder(FOLDERID_ComputerFolder, 0, path, IID_PPV_ARGS(&shellItem));
 }
 
-CoTaskStringHolder GetShortName(LPTSTR path) {
-    CoTaskStringHolder shortName;
-    OLE_TRY
-    IShellItemPtr shellItem;
-    OLE_HRT(CreateShellItem(path, shellItem));
-    OLE_HRT(shellItem->GetDisplayName(SIGDN_PARENTRELATIVE, &shortName));
-    OLE_CATCH
-    return SUCCEEDED(OLE_HR) ? shortName : CoTaskStringHolder();
+void AttachString(JNIEnv *env, const jstring string, SmartHolder<WCHAR[]> &holder) {
+    if (JNU_IsNull(env, string)) {
+        holder.Attach(nullptr);
+    } else {
+        JavaStringBuffer buffer(env, string);
+
+        size_t length = buffer.GetSize();
+        size_t lengthWithTerminatingNull = length + 1;
+        holder.Attach(new WCHAR[lengthWithTerminatingNull]);
+
+        wcscpy_s(holder, lengthWithTerminatingNull, buffer);
+    }
+}
+
+void SaveCommonDialogLocalizationData(JNIEnv *env, const jobject jbrFileDialog, FileDialogData &data) {
+    jstring openButtonText = static_cast<jstring>(env->GetObjectField(jbrFileDialog, AwtFileDialog::openButtonTextID));
+    jstring selectFolderButtonText = static_cast<jstring>(env->GetObjectField(jbrFileDialog, AwtFileDialog::selectFolderButtonTextID));
+
+    AttachString(env, openButtonText, data.openButtonText);
+    AttachString(env, selectFolderButtonText, data.selectFolderButtonText);
+
+    env->DeleteLocalRef(openButtonText);
+    env->DeleteLocalRef(selectFolderButtonText);
 }
 
 void
@@ -606,6 +752,9 @@ AwtFileDialog::Show(void *p)
     jobject parent = NULL;
     AwtComponent* awtParent = NULL;
     jboolean multipleMode = JNI_FALSE;
+    wchar_t *allFilesFilterDescrBuf = NULL;
+    wchar_t *fileFilterDescrBuf = NULL;
+    wchar_t *fileFilterSpecBuf = NULL;
 
     OLE_DECL
     OLEHolder _ole_;
@@ -634,6 +783,19 @@ AwtFileDialog::Show(void *p)
         }
 //      DASSERT(awtParent);
         title = (jstring)(env)->GetObjectField(target, AwtDialog::titleID);
+        /*
+              Fix for 6488834.
+              To disable Win32 native parent modality we have to set
+              hwndOwner field to either NULL or some hidden window. For
+              parentless dialogs we use NULL to show them in the taskbar,
+              and for all other dialogs AwtToolkit's HWND is used.
+            */
+        /* [moklev] This fix does not needed anymore
+         * Tested on Windows 10 with example from JDK-4080029
+         * Revert the fix and set the proper parent to keep correct position of modal dialogs
+         */
+//        HWND hwndOwner = awtParent ? AwtToolkit::GetInstance().GetHWnd() : NULL;
+        HWND hwndOwner = awtParent ? awtParent->GetHWnd() : NULL;
 
         if (title == NULL || env->GetStringLength(title)==0) {
             title = JNU_NewStringPlatform(env, L" ");
@@ -717,23 +879,97 @@ AwtFileDialog::Show(void *p)
             GUID fileDialogMode = mode == java_awt_FileDialog_LOAD ? CLSID_FileOpenDialog : CLSID_FileSaveDialog;
             OLE_HRT(pfd.CreateInstance(fileDialogMode));
 
+            jobject jbrDialog = env->GetObjectField(target, AwtFileDialog::jbrDialogID);
+            jint hints = env->GetIntField(jbrDialog, AwtFileDialog::hintsID);
+            bool folderPickerMode = hints & com_jetbrains_desktop_JBRFileDialog_SELECT_DIRECTORIES_HINT;
+            bool fileExclusivePickerMode = hints & com_jetbrains_desktop_JBRFileDialog_SELECT_FILES_HINT;
+            if (folderPickerMode && fileExclusivePickerMode) {
+                folderPickerMode = fileExclusivePickerMode = false;
+            }
+            data.ignoreCustomizations = folderPickerMode || fileExclusivePickerMode || mode == java_awt_FileDialog_SAVE;
             data.fileDialog = pfd;
             data.peer = peer;
+            SaveCommonDialogLocalizationData(env, jbrDialog, data);
             OLE_HRT(CDialogEventHandler_CreateInstance(&data, IID_PPV_ARGS(&pfde)));
             OLE_HRT(pfd->Advise(pfde, &dwCookie));
 
             DWORD dwFlags;
             OLE_HRT(pfd->GetOptions(&dwFlags));
-            dwFlags |= FOS_FORCEFILESYSTEM;
             if (multipleMode == JNI_TRUE) {
                 dwFlags |= FOS_ALLOWMULTISELECT;
+            }
+            if (folderPickerMode) {
+                dwFlags |= FOS_PICKFOLDERS;
+            } else {
+                dwFlags |= FOS_FORCEFILESYSTEM;  // Windows bug: in the folder picker mode, it prevents the "Linux" node from appearing
             }
             OLE_HRT(pfd->SetOptions(dwFlags));
 
             OLE_HRT(pfd->SetTitle(titleBuffer));
 
-            OLE_HRT(pfd->SetFileTypes(s_fileFilterCount, s_fileFilterSpec));
-            OLE_HRT(pfd->SetFileTypeIndex(1));
+            if (!folderPickerMode) {
+                auto allFilesDescrStr = reinterpret_cast<jstring>(env->GetObjectField(jbrDialog, allFilesFilterDescriptionID));
+                if (allFilesDescrStr != nullptr) {
+                    int descriptionLen = env->GetStringLength(allFilesDescrStr);
+                    allFilesFilterDescrBuf = new wchar_t[descriptionLen + 1];
+                    auto descriptionChars = JNU_GetStringPlatformChars(env, allFilesDescrStr, nullptr);
+                    wcsncpy(allFilesFilterDescrBuf, descriptionChars, descriptionLen);
+                    JNU_ReleaseStringPlatformChars(env, allFilesDescrStr, descriptionChars);
+                    allFilesFilterDescrBuf[descriptionLen] = L'\0';
+                }
+                auto allFilesFilterDescrPtr = allFilesFilterDescrBuf != nullptr ? allFilesFilterDescrBuf : L"All Files";
+
+                auto descriptionStr = reinterpret_cast<jstring>(env->GetObjectField(jbrDialog, fileFilterDescriptionID));
+                auto extensionArray = reinterpret_cast<jobjectArray>(env->GetObjectField(jbrDialog, fileFilterExtensionsID));
+                if (descriptionStr != nullptr && extensionArray != nullptr) {
+                    int extensionArrayLen = env->GetArrayLength(extensionArray);
+                    int filterSpecLen = extensionArrayLen * 3;
+                    for (int i = 0; i < extensionArrayLen; ++i) {
+                        auto extensionStr = reinterpret_cast<jstring>(env->GetObjectArrayElement(extensionArray, i));
+                        filterSpecLen += env->GetStringLength(extensionStr);
+                        env->DeleteLocalRef(extensionStr);
+                    }
+                    fileFilterSpecBuf = new wchar_t[filterSpecLen];
+                    for (int i = 0, fsp = 0; i < extensionArrayLen; ++i) {
+                        if (i > 0) {
+                            fileFilterSpecBuf[fsp++] = L';';
+                        }
+                        fileFilterSpecBuf[fsp++] = L'*';
+                        fileFilterSpecBuf[fsp++] = L'.';
+                        auto extensionStr = reinterpret_cast<jstring>(env->GetObjectArrayElement(extensionArray, i));
+                        auto extensionChars = JNU_GetStringPlatformChars(env, extensionStr, nullptr);
+                        int extensionStrLen = env->GetStringLength(extensionStr);
+                        wcsncpy(fileFilterSpecBuf + fsp, extensionChars, extensionStrLen);
+                        fsp += extensionStrLen;
+                        JNU_ReleaseStringPlatformChars(env, extensionStr, extensionChars);
+                        env->DeleteLocalRef(extensionStr);
+                    }
+                    fileFilterSpecBuf[filterSpecLen - 1] = L'\0';
+
+                    int descriptionLen = env->GetStringLength(descriptionStr);
+                    fileFilterDescrBuf = new wchar_t[descriptionLen + 1];
+                    auto descriptionChars = JNU_GetStringPlatformChars(env, descriptionStr, nullptr);
+                    wcsncpy(fileFilterDescrBuf, descriptionChars, descriptionLen);
+                    JNU_ReleaseStringPlatformChars(env, descriptionStr, descriptionChars);
+                    fileFilterDescrBuf[descriptionLen] = L'\0';
+
+                    COMDLG_FILTERSPEC rgSpec[] = {
+                        {fileFilterDescrBuf, fileFilterSpecBuf},
+                        {allFilesFilterDescrPtr, L"*.*"}
+                    };
+                    OLE_HRT(pfd->SetFileTypes(2, rgSpec));
+                } else {
+                    COMDLG_FILTERSPEC rgSpec[] = {
+                        {allFilesFilterDescrPtr, L"*.*"}
+                    };
+                    OLE_HRT(pfd->SetFileTypes(1, rgSpec));
+                }
+                OLE_HRT(pfd->SetFileTypeIndex(1));
+
+                env->DeleteLocalRef(allFilesDescrStr);
+                env->DeleteLocalRef(descriptionStr);
+                env->DeleteLocalRef(extensionArray);
+            }
 
             {
                 IShellItemPtr directoryItem;
@@ -744,12 +980,9 @@ AwtFileDialog::Show(void *p)
             }
 
             {
-                CoTaskStringHolder shortName = GetShortName(fileBuffer);
-                if (shortName) {
-                    OLE_TRY
-                    OLE_HRT(pfd->SetFileName(shortName));
-                    OLE_CATCH
-                }
+                OLE_TRY
+                OLE_HRT(pfd->SetFileName(fileBuffer));
+                OLE_CATCH
             }
 
             OLE_CATCH
@@ -757,26 +990,21 @@ AwtFileDialog::Show(void *p)
 
         if (useCommonItemDialog && SUCCEEDED(OLE_HR)) {
             if (mode == java_awt_FileDialog_LOAD) {
-                result = SUCCEEDED(pfd->Show(NULL)) && data.result;
-                if (!result) {
-                    OLE_NEXT_TRY
-                    OLE_HRT(pfd->GetResult(&psiResult));
-                    CoTaskStringHolder filePath;
-                    OLE_HRT(psiResult->GetDisplayName(SIGDN_FILESYSPATH, &filePath));
-                    size_t filePathLength = _tcslen(filePath);
-                    data.result.Attach(new TCHAR[filePathLength + 1]);
-                    _tcscpy_s(data.result, filePathLength + 1, filePath);
-                    OLE_CATCH
-                    result = SUCCEEDED(OLE_HR);
+                result = SUCCEEDED(pfd->Show(hwndOwner));
+                if (!result && data.forceUseContainerFolder && data.result) {
+                    // If the dialog has "failed", but we're in the forceUseContainerFolder mode, then we're supposed to
+                    // use the container set in data.result, so just proceed as if the dialog succeeded:
+                    result = TRUE;
                 }
             } else {
-                result = SUCCEEDED(pfd->Show(NULL));
+                result = SUCCEEDED(pfd->Show(hwndOwner));
                 if (result) {
                     OLE_NEXT_TRY
                     OLE_HRT(pfd->GetResult(&psiResult));
                     CoTaskStringHolder filePath;
                     OLE_HRT(psiResult->GetDisplayName(SIGDN_FILESYSPATH, &filePath));
                     size_t filePathLength = _tcslen(filePath);
+                    data.resultSize = (UINT)filePathLength;
                     data.result.Attach(new TCHAR[filePathLength + 1]);
                     _tcscpy_s(data.result, filePathLength + 1, filePath);
                     OLE_CATCH
@@ -844,6 +1072,9 @@ AwtFileDialog::Show(void *p)
         }
         DASSERT(!safe_ExceptionOccurred(env));
     } catch (...) {
+        delete[] allFilesFilterDescrBuf;
+        delete[] fileFilterDescrBuf;
+        delete[] fileFilterSpecBuf;
 
         if (useCommonItemDialog) {
             if (pfd && dwCookie != OLE_BAD_COOKIE) {
@@ -1007,6 +1238,44 @@ Java_sun_awt_windows_WFileDialogPeer_initIDs(JNIEnv *env, jclass cls)
     AwtFileDialog::filterID =
         env->GetFieldID(cls, "filter", "Ljava/io/FilenameFilter;");
     DASSERT(AwtFileDialog::filterID != NULL);
+
+    AwtFileDialog::jbrDialogID =
+        env->GetFieldID(cls, "jbrDialog", "Lcom/jetbrains/desktop/JBRFileDialog;");
+    DASSERT(AwtFileDialog::jbrDialogID != NULL);
+    CHECK_NULL(AwtFileDialog::jbrDialogID);
+
+    /* com.jetbrains.desktop.JBRFileDialog fields */
+    cls = env->FindClass("com/jetbrains/desktop/JBRFileDialog");
+    CHECK_NULL(cls);
+
+    AwtFileDialog::openButtonTextID =
+        env->GetFieldID(cls, "openButtonText", "Ljava/lang/String;");
+    DASSERT(AwtFileDialog::openButtonTextID != NULL);
+    CHECK_NULL(AwtFileDialog::openButtonTextID);
+
+    AwtFileDialog::selectFolderButtonTextID =
+        env->GetFieldID(cls, "selectFolderButtonText", "Ljava/lang/String;");
+    DASSERT(AwtFileDialog::selectFolderButtonTextID != NULL);
+    CHECK_NULL(AwtFileDialog::selectFolderButtonTextID);
+
+    AwtFileDialog::allFilesFilterDescriptionID =
+        env->GetFieldID(cls, "allFilesFilterDescription", "Ljava/lang/String;");
+    DASSERT(AwtFileDialog::allFilesFilterDescriptionID != NULL);
+    CHECK_NULL(AwtFileDialog::allFilesFilterDescriptionID);
+
+    AwtFileDialog::fileFilterDescriptionID =
+        env->GetFieldID(cls, "fileFilterDescription", "Ljava/lang/String;");
+    DASSERT(AwtFileDialog::fileFilterDescriptionID != NULL);
+    CHECK_NULL(AwtFileDialog::fileFilterDescriptionID);
+
+    AwtFileDialog::fileFilterExtensionsID =
+        env->GetFieldID(cls, "fileFilterExtensions", "[Ljava/lang/String;");
+    DASSERT(AwtFileDialog::fileFilterExtensionsID != NULL);
+    CHECK_NULL(AwtFileDialog::fileFilterExtensionsID);
+
+    AwtFileDialog::hintsID = env->GetFieldID(cls, "hints", "I");
+    DASSERT(AwtFileDialog::hintsID != NULL);
+    CHECK_NULL(AwtFileDialog::hintsID);
 
     CATCH_BAD_ALLOC;
 }

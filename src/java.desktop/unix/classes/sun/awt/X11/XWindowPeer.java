@@ -2541,7 +2541,7 @@ class XWindowPeer extends XPanelPeer implements WindowPeer,
 
     @Override
     public void updateWindow() {
-        // no-op
+        commitSurface();
     }
 
     boolean isTopMostWindow() {
@@ -2602,5 +2602,10 @@ class XWindowPeer extends XPanelPeer implements WindowPeer,
             c = c.getParent();
         }
         return c;
+    }
+
+    void startMovingTogetherWithMouse(int mouseButton) {
+        setGrab(false);
+        XWM.getWM().startMovingWindowTogetherWithMouse(getParentTopLevel().getWindow(), getLastButtonPressAbsLocation(), mouseButton);
     }
 }

@@ -28,7 +28,9 @@ package java.awt;
 
 import java.awt.image.BufferedImage;
 import java.util.Locale;
+import java.util.function.Supplier;
 
+import com.jetbrains.exported.JBRApi;
 import sun.awt.PlatformGraphicsInfo;
 import sun.font.FontManager;
 import sun.font.FontManagerFactory;
@@ -70,6 +72,9 @@ public abstract class GraphicsEnvironment {
     protected GraphicsEnvironment() {
     }
 
+    // JBR API internals
+    private static Supplier<GraphicsEnvironment> graphicsEnvironmentProvider = null;
+
     /**
      * Lazy initialization of local graphics environment using holder idiom.
      */
@@ -80,6 +85,10 @@ public abstract class GraphicsEnvironment {
          */
         static final GraphicsEnvironment INSTANCE = createGE();
 
+        static {
+            SunGraphicsEnvironment.setInitialized();
+        }
+
         /**
          * Creates and returns the GraphicsEnvironment, according to the
          * platform-specific proxy class.
@@ -87,6 +96,13 @@ public abstract class GraphicsEnvironment {
          * @return the graphics environment
          */
         private static GraphicsEnvironment createGE() {
+            if (graphicsEnvironmentProvider != null) {
+                GraphicsEnvironment overriddenGE = graphicsEnvironmentProvider.get();
+                graphicsEnvironmentProvider = null;
+                if (overriddenGE != null)
+                    return overriddenGE;
+            }
+
             GraphicsEnvironment ge = PlatformGraphicsInfo.createGE();
             if (isHeadless()) {
                 ge = new HeadlessGraphicsEnvironment(ge);
@@ -101,6 +117,16 @@ public abstract class GraphicsEnvironment {
      */
     public static GraphicsEnvironment getLocalGraphicsEnvironment() {
         return LocalGE.INSTANCE;
+    }
+
+    @JBRApi.Provides("ProjectorUtils")
+    private static void setLocalGraphicsEnvironmentProvider(Supplier<GraphicsEnvironment> geProvider) {
+        graphicsEnvironmentProvider = geProvider;
+    }
+
+    @JBRApi.Provides("ProjectorUtils#overrideGraphicsEnvironment")
+    private static void overrideLocalGraphicsEnvironment(GraphicsEnvironment overriddenGE) {
+        setLocalGraphicsEnvironmentProvider(() -> overriddenGE);
     }
 
     /**

@@ -24,12 +24,13 @@
  * questions.
  */
 
-#ifndef HEADLESS
-
 #include "VKUtil.h"
-#include "VKBase.h"
+#include "VKRenderer.h"
 #include "VKSurfaceData.h"
 #include "VKImage.h"
+#include "VKEnv.h"
+
+#include <assert.h>
 
 /**
  * Release VKSDOps resources & reset to initial state.
@@ -37,8 +38,11 @@
 static void VKSD_ResetImageSurface(VKSDOps* vksdo) {
     if (vksdo == NULL) return;
 
+    J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_ResetImageSurface(%p)", vksdo);
+
     // DestroyRenderPass also waits while the surface resources are being used by device.
     VKRenderer_DestroyRenderPass(vksdo);
+    vksdo->lastTimestamp = 0;
 
     if (vksdo->device != NULL) {
         VKImage_Destroy(vksdo->device, vksdo->stencil);
@@ -49,25 +53,104 @@ static void VKSD_ResetImageSurface(VKSDOps* vksdo) {
     ARRAY_FREE(vksdo->dependentSurfaces);
 }
 
+static void VKSwapchain_DestroyImpl(VKSwapchain* swapchain)
+{
+    if (swapchain == NULL) {
+        return;
+    }
+
+    if (swapchain->device != NULL && swapchain->handle != VK_NULL_HANDLE) {
+        swapchain->device->vkDestroySwapchainKHR(swapchain->device->handle, swapchain->handle, NULL);
+    }
+
+    ARRAY_FREE(swapchain->images);
+    free(swapchain);
+}
+
+VKSwapchain* VKSwapchain_Create(VKDevice* device, const VkSwapchainCreateInfoKHR* createInfo) {
+    VKSwapchain *swapchain = calloc(1, sizeof *swapchain);
+
+    if (swapchain == NULL) {
+        return NULL;
+    }
+
+    swapchain->refcount = 1;
+    swapchain->device = device;
+    swapchain->extent = createInfo->imageExtent;
+    swapchain->isSuboptimal = VK_FALSE;
+
+    VK_IF_ERROR(device->vkCreateSwapchainKHR(device->handle, createInfo, NULL, &swapchain->handle)) {
+        VKSwapchain_DestroyImpl(swapchain);
+        return NULL;
+    }
+
+    uint32_t imageCount = 0;
+    VK_IF_ERROR(device->vkGetSwapchainImagesKHR(device->handle, swapchain->handle, &imageCount, NULL)) {
+        VKSwapchain_DestroyImpl(swapchain);
+        return NULL;
+    }
+
+    ARRAY_RESIZE(swapchain->images, imageCount);
+    VK_IF_ERROR(device->vkGetSwapchainImagesKHR(device->handle, swapchain->handle, &imageCount, swapchain->images.data)) {
+        VKSwapchain_DestroyImpl(swapchain);
+        return NULL;
+    }
+
+    J2dRlsTraceLn(J2D_TRACE_INFO, "VKSwapchain_Create(%p): swapchain created", swapchain);
+    return swapchain;
+}
+
+VKSwapchain* VKSwapchain_Retain(VKSwapchain* swapchain) {
+    if (swapchain == NULL) return NULL;
+    ++swapchain->refcount;
+    return swapchain;
+}
+
+void VKSwapchain_Release(VKSwapchain* swapchain) {
+    if (swapchain == NULL) return;
+    if (--swapchain->refcount > 0) return;
+
+    J2dRlsTraceLn(J2D_TRACE_INFO, "VKSwapchain_Release(%p): destroying Vulkan objects", swapchain);
+    VKSwapchain_DestroyImpl(swapchain);
+}
+
+static void VKSwapchain_DestroySync(VKSwapchain* swapchain) {
+    if (swapchain == NULL) return;
+    VKDevice* device = swapchain->device;
+    VKRenderer* renderer = device->renderer;
+    if (renderer != NULL) {
+        VKRenderer_CleanupPresentations(renderer, VK_TRUE, swapchain);
+    }
+    assert(swapchain->refcount == 1);
+    VKSwapchain_Release(swapchain);
+}
+
 void VKSD_ResetSurface(VKSDOps* vksdo) {
     VKSD_ResetImageSurface(vksdo);
 
     // Release VKWinSDOps resources, if applicable.
     if (vksdo->drawableType == VKSD_WINDOW) {
         VKWinSDOps* vkwinsdo = (VKWinSDOps*) vksdo;
-        ARRAY_FREE(vkwinsdo->swapchainImages);
-        vkwinsdo->swapchainImages = NULL;
-        if (vkwinsdo->vksdOps.device != NULL && vkwinsdo->swapchain != VK_NULL_HANDLE) {
-            vkwinsdo->vksdOps.device->vkDestroySwapchainKHR(vkwinsdo->vksdOps.device->handle, vkwinsdo->swapchain, NULL);
-        }
+        VKSwapchain_DestroySync(vkwinsdo->swapchain);
+        vkwinsdo->swapchain = NULL;
         if (vkwinsdo->surface != VK_NULL_HANDLE) {
-            VKGraphicsEnvironment* ge = VKGE_graphics_environment();
-            if (ge != NULL) ge->vkDestroySurfaceKHR(ge->vkInstance, vkwinsdo->surface, NULL);
+            VKEnv* vk = VKEnv_GetInstance();
+            vk->vkDestroySurfaceKHR(vk->instance, vkwinsdo->surface, NULL);
         }
-        vkwinsdo->swapchain = VK_NULL_HANDLE;
         vkwinsdo->surface = VK_NULL_HANDLE;
-        vkwinsdo->swapchainDevice = NULL;
     }
+}
+
+void VKSD_DisposeSurface(VKSDOps* vksdo) {
+    // If this surface is the texture source, reset the texture source.
+    // This can be reached through Image.flush() in java2d,
+    // which will destroy the surface, but not reset the paint.
+    if (VKRenderer_GetContext()->textureSource.surface == vksdo) {
+        VKRenderer_ResetTextureSource();
+        J2dRlsTraceLn(J2D_TRACE_VERBOSE, "VKSD_DisposeSurface(%p): reset texture source", vksdo);
+    }
+
+    VKSD_ResetSurface(vksdo);
 }
 
 static void VKSD_FindImageSurfaceMemoryType(VKMemoryRequirements* requirements) {
@@ -75,8 +158,9 @@ static void VKSD_FindImageSurfaceMemoryType(VKMemoryRequirements* requirements) 
 }
 
 VkBool32 VKSD_ConfigureImageSurface(VKSDOps* vksdo) {
-    // Initialize the device. currentDevice can be changed on the fly, and we must reconfigure surfaces accordingly.
-    VKDevice* device = VKGE_graphics_environment()->currentDevice;
+    // Initialize the device. current device can be changed on the fly, and we must reconfigure surfaces accordingly.
+    VKDevice* device = vksdo->requestedDevice;
+    if (device == NULL) return VK_FALSE;
     if (device != vksdo->device) {
         VKSD_ResetImageSurface(vksdo);
         vksdo->device = device;
@@ -86,18 +170,21 @@ VkBool32 VKSD_ConfigureImageSurface(VKSDOps* vksdo) {
     if (vksdo->requestedExtent.width > 0 && vksdo->requestedExtent.height > 0 && (vksdo->image == NULL ||
             vksdo->requestedExtent.width != vksdo->image->extent.width ||
             vksdo->requestedExtent.height != vksdo->image->extent.height)) {
-        // VK_FORMAT_B8G8R8A8_UNORM is the most widely-supported format for our use.
+        VKSD_ResetImageSurface(vksdo);
         // Currently, we only support *_SRGB and *_UNORM formats,
         // as other types may not be trivial to alias for logicOp rendering.
-        VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+        VkFormat format = (VkFormat) (vksdo->drawableFormat & ~VKSD_FORMAT_OPAQUE_BIT);
 
         VKImage* image = VKImage_Create(device, vksdo->requestedExtent.width, vksdo->requestedExtent.height,
                                         0, format, VK_IMAGE_TILING_OPTIMAL,
                                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                         VK_IMAGE_USAGE_SAMPLED_BIT,
                                         VK_SAMPLE_COUNT_1_BIT, VKSD_FindImageSurfaceMemoryType);
-        VK_RUNTIME_ASSERT(image);
-        VKSD_ResetImageSurface(vksdo);
+        if (image == NULL) {
+            J2dRlsTraceLn(J2D_TRACE_ERROR, "VKSD_ConfigureImageSurface(%p): VKImage_Create failed (%dx%d, format=%d)",
+                vksdo, vksdo->requestedExtent.width, vksdo->requestedExtent.height, format);
+            return VK_FALSE;
+        }
         vksdo->image = image;
         J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_ConfigureImageSurface(%p): image updated %dx%d", vksdo, image->extent.width, image->extent.height);
     }
@@ -116,7 +203,11 @@ VkBool32 VKSD_ConfigureImageSurfaceStencil(VKSDOps* vksdo) {
                                         0, VK_FORMAT_S8_UINT, VK_IMAGE_TILING_OPTIMAL,
                                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                                         VK_SAMPLE_COUNT_1_BIT, VKSD_FindImageSurfaceMemoryType);
-        VK_RUNTIME_ASSERT(vksdo->stencil);
+        if (vksdo->stencil == NULL) {
+            J2dRlsTraceLn(J2D_TRACE_ERROR, "VKSD_ConfigureImageSurfaceStencil(%p): VKImage_Create failed %dx%d",
+                vksdo, vksdo->image->extent.width, vksdo->image->extent.height);
+            return VK_FALSE;
+        }
         J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_ConfigureImageSurfaceStencil(%p): stencil image updated %dx%d",
                       vksdo, vksdo->stencil->extent.width, vksdo->stencil->extent.height);
     }
@@ -130,48 +221,55 @@ VkBool32 VKSD_ConfigureWindowSurface(VKWinSDOps* vkwinsdo) {
         return VK_FALSE;
     }
     // Check for changes.
-    if (vkwinsdo->swapchain != VK_NULL_HANDLE && vkwinsdo->swapchainDevice == vkwinsdo->vksdOps.device &&
-            vkwinsdo->swapchainExtent.width == vkwinsdo->vksdOps.image->extent.width &&
-            vkwinsdo->swapchainExtent.height == vkwinsdo->vksdOps.image->extent.height) return VK_TRUE;
+    if (vkwinsdo->swapchain != NULL && !vkwinsdo->swapchain->isSuboptimal &&
+            vkwinsdo->swapchain->device == vkwinsdo->vksdOps.device &&
+            vkwinsdo->swapchain->extent.width == vkwinsdo->vksdOps.image->extent.width &&
+            vkwinsdo->swapchain->extent.height == vkwinsdo->vksdOps.image->extent.height) return VK_TRUE;
     // Check that surface is ready.
     if (vkwinsdo->surface == VK_NULL_HANDLE) {
         J2dRlsTraceLn(J2D_TRACE_WARNING, "VKSD_ConfigureWindowSurface(%p): surface is not ready", vkwinsdo);
         return VK_FALSE;
     }
 
-    VKGraphicsEnvironment* ge = VKGE_graphics_environment();
+    VKEnv* vk = VKEnv_GetInstance();
     VKDevice* device = vkwinsdo->vksdOps.device;
     VkPhysicalDevice physicalDevice = device->physicalDevice;
 
     VkSurfaceCapabilitiesKHR capabilities;
-    VK_IF_ERROR(ge->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, vkwinsdo->surface, &capabilities)) {
+    VK_IF_ERROR(vk->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, vkwinsdo->surface, &capabilities)) {
         return VK_FALSE;
     }
+
+    VkExtent2D swapchainImageExtent;
 
     // currentExtent is the current width and height of the surface, or the special value (0xFFFFFFFF, 0xFFFFFFFF)
     // indicating that the surface size will be determined by the extent of a swapchain targeting the surface.
     // https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkSurfaceCapabilitiesKHR.html
-    // The behavior is platform-dependent if the image extent does not match the surface’s currentExtent
-    // as returned by vkGetPhysicalDeviceSurfaceCapabilitiesKHR.
-    // https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkSwapchainCreateInfoKHR.html
-    if ((vkwinsdo->vksdOps.image->extent.width != capabilities.currentExtent.width ||
-         vkwinsdo->vksdOps.image->extent.height != capabilities.currentExtent.height) &&
-         (capabilities.currentExtent.width != 0xFFFFFFFF || capabilities.currentExtent.height != 0xFFFFFFFF)) {
-        J2dRlsTraceLn(J2D_TRACE_WARNING,
-                      "VKSD_ConfigureWindowSurface(%p): surface size doesn't match, expected=%dx%d, capabilities.currentExtent=%dx%d",
-                      vkwinsdo, vkwinsdo->vksdOps.image->extent.width, vkwinsdo->vksdOps.image->extent.height,
-                      capabilities.currentExtent.width, capabilities.currentExtent.height);
-        return VK_FALSE;
+    if (capabilities.currentExtent.width == 0xFFFFFFFF && capabilities.currentExtent.height == 0xFFFFFFFF) {
+        swapchainImageExtent = vkwinsdo->vksdOps.image->extent;
+    } else {
+        assert(capabilities.currentExtent.width != 0xFFFFFFFF && capabilities.currentExtent.height != 0xFFFFFFFF);
+        // The behavior is platform-dependent if the image extent does not match the surface’s currentExtent
+        // as returned by vkGetPhysicalDeviceSurfaceCapabilitiesKHR.
+        // https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkSwapchainCreateInfoKHR.html
+        swapchainImageExtent = capabilities.currentExtent;
+        if (vkwinsdo->vksdOps.image->extent.width != capabilities.currentExtent.width ||
+            vkwinsdo->vksdOps.image->extent.height != capabilities.currentExtent.height) {
+            J2dRlsTraceLn(J2D_TRACE_VERBOSE,
+                          "VKSD_ConfigureWindowSurface(%p): surface size doesn't match backing image size (this is ok during resize), proceeding anyway - image=%dx%d, capabilities.currentExtent=%dx%d",
+                          vkwinsdo, vkwinsdo->vksdOps.image->extent.width, vkwinsdo->vksdOps.image->extent.height,
+                          capabilities.currentExtent.width, capabilities.currentExtent.height);
+        }
     }
 
-    if (vkwinsdo->vksdOps.image->extent.width  < capabilities.minImageExtent.width  ||
-        vkwinsdo->vksdOps.image->extent.height < capabilities.minImageExtent.height ||
-        vkwinsdo->vksdOps.image->extent.width  > capabilities.maxImageExtent.width  ||
-        vkwinsdo->vksdOps.image->extent.height > capabilities.maxImageExtent.height) {
+    if (swapchainImageExtent.width  < capabilities.minImageExtent.width  ||
+        swapchainImageExtent.height < capabilities.minImageExtent.height ||
+        swapchainImageExtent.width  > capabilities.maxImageExtent.width  ||
+        swapchainImageExtent.height > capabilities.maxImageExtent.height) {
         J2dRlsTraceLn(J2D_TRACE_WARNING,
                       "VKSD_ConfigureWindowSurface(%p): surface size doesn't fit, expected=%dx%d, "
                       "capabilities.minImageExtent=%dx%d, capabilities.minImageExtent=%dx%d",
-                      vkwinsdo, vkwinsdo->vksdOps.image->extent.width, vkwinsdo->vksdOps.image->extent.height,
+                      vkwinsdo, swapchainImageExtent.width, swapchainImageExtent.height,
                       capabilities.minImageExtent.width, capabilities.minImageExtent.height,
                       capabilities.maxImageExtent.width, capabilities.maxImageExtent.height);
         return VK_FALSE;
@@ -190,11 +288,11 @@ VkBool32 VKSD_ConfigureWindowSurface(VKWinSDOps* vkwinsdo) {
     } else compositeAlpha = (VkCompositeAlphaFlagBitsKHR) capabilities.supportedCompositeAlpha;
 
     uint32_t formatCount;
-    VK_IF_ERROR(ge->vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, vkwinsdo->surface, &formatCount, NULL)) {
+    VK_IF_ERROR(vk->vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, vkwinsdo->surface, &formatCount, NULL)) {
         return VK_FALSE;
     }
-    VkSurfaceFormatKHR formats[formatCount];
-    VK_IF_ERROR(ge->vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, vkwinsdo->surface, &formatCount, formats)) {
+    DECL_ARRAY(VkSurfaceFormatKHR, formats, formatCount);
+    VK_IF_ERROR(vk->vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, vkwinsdo->surface, &formatCount, formats)) {
         return VK_FALSE;
     }
 
@@ -205,13 +303,8 @@ VkBool32 VKSD_ConfigureWindowSurface(VKWinSDOps* vkwinsdo) {
         // We draw with sRGB colors (see VKUtil_DecodeJavaColor()), so we don't want Vulkan to do color space
         // conversions when drawing to surface. We use *_UNORM formats, so that colors are written "as is".
         // With VK_COLOR_SPACE_SRGB_NONLINEAR_KHR these colors will be interpreted by presentation engine as sRGB.
-        if (formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && (
-                formats[i].format == VK_FORMAT_A8B8G8R8_UNORM_PACK32 ||
-                formats[i].format == VK_FORMAT_B8G8R8A8_UNORM ||
-                formats[i].format == VK_FORMAT_R8G8B8A8_UNORM ||
-                formats[i].format == VK_FORMAT_B8G8R8_UNORM ||
-                formats[i].format == VK_FORMAT_R8G8B8_UNORM
-            )) {
+        if (formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
+            formats[i].format == vkwinsdo->vksdOps.image->format) {
             format = &formats[i];
         }
     }
@@ -221,11 +314,11 @@ VkBool32 VKSD_ConfigureWindowSurface(VKWinSDOps* vkwinsdo) {
     }
 
     uint32_t presentModeCount;
-    VK_IF_ERROR(ge->vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, vkwinsdo->surface, &presentModeCount, NULL)) {
+    VK_IF_ERROR(vk->vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, vkwinsdo->surface, &presentModeCount, NULL)) {
         return VK_FALSE;
     }
-    VkPresentModeKHR presentModes[presentModeCount];
-    VK_IF_ERROR(ge->vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, vkwinsdo->surface, &presentModeCount, presentModes)) {
+    DECL_ARRAY(VkPresentModeKHR, presentModes, presentModeCount);
+    VK_IF_ERROR(vk->vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, vkwinsdo->surface, &presentModeCount, presentModes)) {
         return VK_FALSE;
     }
     // FIFO mode is guaranteed to be supported.
@@ -244,14 +337,13 @@ VkBool32 VKSD_ConfigureWindowSurface(VKWinSDOps* vkwinsdo) {
     if (imageCount > capabilities.maxImageCount && capabilities.maxImageCount != 0) imageCount = capabilities.maxImageCount;
     else if (imageCount < capabilities.minImageCount) imageCount = capabilities.minImageCount;
 
-    VkSwapchainKHR swapchain;
     VkSwapchainCreateInfoKHR createInfoKhr = {
             .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
             .surface = vkwinsdo->surface,
             .minImageCount = imageCount,
             .imageFormat = format->format,
             .imageColorSpace = format->colorSpace,
-            .imageExtent = vkwinsdo->vksdOps.image->extent,
+            .imageExtent = swapchainImageExtent,
             .imageArrayLayers = 1,
             .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
@@ -261,55 +353,113 @@ VkBool32 VKSD_ConfigureWindowSurface(VKWinSDOps* vkwinsdo) {
             .compositeAlpha = compositeAlpha,
             .presentMode = presentMode,
             .clipped = VK_TRUE,
-            .oldSwapchain = vkwinsdo->swapchain
+            .oldSwapchain = (vkwinsdo->swapchain != NULL && vkwinsdo->swapchain->device == device) ?
+                    vkwinsdo->swapchain->handle : VK_NULL_HANDLE,
     };
 
-    VK_IF_ERROR(device->vkCreateSwapchainKHR(device->handle, &createInfoKhr, NULL, &swapchain)) {
+    VkSwapchainPresentModesCreateInfoEXT presentModesCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT
+    };
+
+    if (device->swapchainMaintenance1Supported) {
+        presentModesCreateInfo.presentModeCount = 1;
+        presentModesCreateInfo.pPresentModes = &presentMode;
+        createInfoKhr.pNext = &presentModesCreateInfo;
+    }
+
+    VKSwapchain *swapchain = VKSwapchain_Create(device, &createInfoKhr);
+
+    if (swapchain == NULL) {
         return VK_FALSE;
     }
     J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_ConfigureWindowSurface(%p): swapchain created, format=%d, presentMode=%d, imageCount=%d, compositeAlpha=%d",
                   vkwinsdo, format->format, presentMode, imageCount, compositeAlpha);
-    vkwinsdo->resizeCallback(vkwinsdo, vkwinsdo->vksdOps.image->extent);
+    vkwinsdo->resizeCallback(vkwinsdo);
 
-    if (vkwinsdo->swapchain != VK_NULL_HANDLE) {
+    if (vkwinsdo->swapchain != NULL) {
         // Destroy old swapchain.
-        // TODO is it possible that old swapchain is still being presented, can we destroy it right now?
-        device->vkDestroySwapchainKHR(device->handle, vkwinsdo->swapchain, NULL);
-        J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_ConfigureWindowSurface(%p): old swapchain destroyed", vkwinsdo);
+        VKSwapchain_Release(vkwinsdo->swapchain);
+        vkwinsdo->swapchain = NULL;
+        J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_ConfigureWindowSurface(%p): old swapchain released", vkwinsdo);
     }
     vkwinsdo->swapchain = swapchain;
-    vkwinsdo->swapchainDevice = device;
-    vkwinsdo->swapchainExtent = vkwinsdo->vksdOps.image->extent;
 
-    uint32_t swapchainImageCount;
-    VK_IF_ERROR(device->vkGetSwapchainImagesKHR(device->handle, vkwinsdo->swapchain, &swapchainImageCount, NULL)) {
-        return VK_FALSE;
-    }
-    ARRAY_RESIZE(vkwinsdo->swapchainImages, swapchainImageCount);
-    VK_IF_ERROR(device->vkGetSwapchainImagesKHR(device->handle, vkwinsdo->swapchain,
-                                             &swapchainImageCount, vkwinsdo->swapchainImages)) {
-        return VK_FALSE;
-    }
     return VK_TRUE;
+}
+
+static void VKSD_OnDispose(JNIEnv* env, SurfaceDataOps* ops) {
+    JNU_CallStaticMethodByName(env, NULL, "sun/java2d/vulkan/VKSurfaceData", "dispose", "(J)V", ptr_to_jlong(ops));
+}
+
+JNIEXPORT VKSDOps* VKSD_CreateSurface(JNIEnv* env, jobject vksd, jint type, jint format,
+                                      VKWinSD_SurfaceResizeCallback resizeCallback) {
+    VKSDOps* sd = (VKSDOps*)SurfaceData_InitOps(env, vksd,
+        type == VKSD_WINDOW ? sizeof(VKWinSDOps) : sizeof(VKSDOps));
+    J2dTraceLn(J2D_TRACE_INFO,
+               "VKSD_CreateSurface(%p): type=%d, format=%d", sd, type, format & ~VKSD_FORMAT_OPAQUE_BIT);
+    if (sd == NULL) {
+        JNU_ThrowOutOfMemoryError(env, "Initialization of VKSDOps failed");
+        return NULL;
+    }
+    sd->sdOps.Dispose = VKSD_OnDispose;
+    sd->drawableType = type;
+    sd->drawableFormat = format;
+    sd->lastTimestamp = 0;
+    if (type == VKSD_WINDOW) {
+        VKWinSDOps* winSD = (VKWinSDOps*) sd;
+        winSD->resizeCallback = resizeCallback;
+    }
+    VKSD_ResetSurface(sd);
+    return sd;
+}
+
+JNIEXPORT void VKSD_InitWindowSurface(JNIEnv* env, jobject vksd, VKWinSD_SurfaceInitCallback initCallback, void* data) {
+    VKWinSDOps* sd = (VKWinSDOps*)SurfaceData_GetOps(env, vksd);
+    J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_InitWindowSurface(%p)", sd);
+
+    if (sd == NULL) {
+        J2dRlsTraceLn(J2D_TRACE_ERROR, "VKSD_InitWindowSurface(%p): VKWinSDOps is NULL", vksd);
+        VK_UNHANDLED_ERROR();
+    }
+
+    if (sd->surface != VK_NULL_HANDLE) {
+        VKSD_ResetSurface(&sd->vksdOps);
+        J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_InitWindowSurface(%p): surface reset", vksd);
+    }
+
+    initCallback(sd, data);
+
+    if (sd->surface != VK_NULL_HANDLE) {
+        J2dRlsTraceLn(J2D_TRACE_INFO, "VKSD_InitWindowSurface(%p): surface created", vksd);
+    }
+    // Swapchain will be created later after configure.
 }
 
 /*
  * Class:     sun_java2d_vulkan_VKOffScreenSurfaceData
  * Method:    initOps
- * Signature: (II)V
+ * Signature: (I)V
  */
-JNIEXPORT void JNICALL Java_sun_java2d_vulkan_VKOffScreenSurfaceData_initOps
-        (JNIEnv *env, jobject vksd, jint width, jint height) {
-    VKSDOps * sd = (VKSDOps*)SurfaceData_InitOps(env, vksd, sizeof(VKSDOps));
-    J2dTraceLn(J2D_TRACE_VERBOSE, "VKOffScreenSurfaceData_initOps(%p)", sd);
-    if (sd == NULL) {
-        JNU_ThrowOutOfMemoryError(env, "Initialization of SurfaceData failed.");
-        return;
-    }
-    sd->drawableType = VKSD_RT_TEXTURE;
-    sd->background = VKUtil_DecodeJavaColor(0);
-    VKSD_ResetSurface(sd);
-    VKRenderer_ConfigureSurface(sd, (VkExtent2D){width, height});
+JNIEXPORT void JNICALL Java_sun_java2d_vulkan_VKOffScreenSurfaceData_initOps(JNIEnv* env, jobject vksd, jint format) {
+    VKSD_CreateSurface(env, vksd, VKSD_RT_TEXTURE, format, NULL);
 }
 
-#endif /* !HEADLESS */
+/*
+ * Class:     sun_java2d_vulkan_VKSurfaceData
+ * Method:    configureNow
+ * Signature: (JJII)Z
+ */
+JNIEXPORT jboolean JNICALL Java_sun_java2d_vulkan_VKSurfaceData_configureNow(JNIEnv* env, jobject vksd,
+    jlong pData, jlong pDevice, jint width, jint height) {
+    VKSDOps* surface = jlong_to_ptr(pData);
+    VKDevice* device = jlong_to_ptr(pDevice);
+    J2dRlsTraceLn(J2D_TRACE_VERBOSE, "VKSurfaceData_configureNow (%p) %dx%d", surface, width, height);
+    VKRenderer_ConfigureSurface(surface, (VkExtent2D) { width, height }, device);
+    // Return whether image is immediately ready at the requested dimensions.
+    // For any surface, this can be false in case of an allocation failure.
+    // For a window surface, this can also be false when reallocation is deferred until the end of the frame.
+    return surface->image != NULL && surface->device == device &&
+           surface->image->extent.width == (uint32_t)width &&
+           surface->image->extent.height == (uint32_t)height;
+}
+

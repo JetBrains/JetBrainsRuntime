@@ -33,16 +33,20 @@ WAYLAND_BASIC_PROTOCOL_FILES := \
         $(WAYLAND_PROTOCOLS_ROOT)/stable/viewporter/viewporter.xml \
         $(WAYLAND_PROTOCOLS_ROOT)/stable/xdg-shell/xdg-shell.xml \
         $(WAYLAND_PROTOCOLS_ROOT)/staging/xdg-activation/xdg-activation-v1.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml \
         $(WAYLAND_PROTOCOLS_ROOT)/unstable/primary-selection/primary-selection-unstable-v1.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/unstable/xdg-output/xdg-output-unstable-v1.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/unstable/relative-pointer/relative-pointer-unstable-v1.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/unstable/pointer-gestures/pointer-gestures-unstable-v1.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/unstable/text-input/text-input-unstable-v3.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/staging/cursor-shape/cursor-shape-v1.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/stable/tablet/tablet-v2.xml \
+        $(WAYLAND_PROTOCOLS_ROOT)/staging/ext-data-control/ext-data-control-v1.xml \
         #
 
-# TODO: what about https://github.com/GNOME/gtk/blob/main/gdk/wayland/protocol/gtk-shell.xml
-# src/java.desktop/unix/native/libawt_wlawt/gtk-shell1-protocol.c
-# ????
-
 WAYLAND_PROTOCOL_FILES := \
-        $(WAYLAND_BASIC_PROTOCOL_FILES) \
-        $(MODULE_SRC)/share/native/libwakefield/protocol/wakefield.xml \
+        $(WAYLAND_BASIC_PROTOCOL_FILES)
         #
 
 $(SUPPORT_OUTPUTDIR)/gensrc/java.desktop/_the.generated_wayland_protocols: $(WAYLAND_PROTOCOL_FILES)

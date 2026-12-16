@@ -49,7 +49,6 @@ import java.awt.event.FocusEvent;
 import java.awt.event.WindowEvent;
 import java.awt.event.WindowListener;
 import java.awt.geom.AffineTransform;
-import java.awt.geom.AffineTransform;
 import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.DataBufferInt;
@@ -58,8 +57,11 @@ import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 
+import javax.swing.JRootPane;
+import javax.swing.RootPaneContainer;
+
+import com.jetbrains.exported.JBRApi;
 import sun.awt.AWTAccessor;
 import sun.awt.DisplayChangedListener;
 import sun.awt.SunToolkit;
@@ -67,9 +69,11 @@ import sun.awt.TimedWindowEvent;
 import sun.awt.Win32GraphicsConfig;
 import sun.awt.Win32GraphicsDevice;
 import sun.awt.Win32GraphicsEnvironment;
+import sun.java2d.BufferedSurfaceDataExt;
 import sun.java2d.pipe.Region;
 
 import sun.java2d.SunGraphics2D;
+import sun.java2d.vulkan.Win32VKWindowSurfaceData;
 import sun.util.logging.PlatformLogger;
 
 import static sun.java2d.SunGraphicsEnvironment.toUserSpace;
@@ -80,6 +84,8 @@ public class WWindowPeer extends WPanelPeer implements WindowPeer,
 
     private static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.windows.WWindowPeer");
     private static final PlatformLogger screenLog = PlatformLogger.getLogger("sun.awt.windows.screen.WWindowPeer");
+
+    public static final String WINDOW_CORNER_RADIUS = "apple.awt.windowCornerRadius";
 
     // we can't use WDialogPeer as blocker may be an instance of WPrintDialogPeer that
     // extends WWindowPeer, not WDialogPeer
@@ -232,6 +238,13 @@ public class WWindowPeer extends WPanelPeer implements WindowPeer,
             // true here explicitly
             this.isOpaque = true;
             setOpaque(((Window)target).isOpaque());
+        }
+
+        if (target instanceof RootPaneContainer) {
+            JRootPane rootpane = ((RootPaneContainer)target).getRootPane();
+            if (rootpane != null) {
+                setRoundedCornersImpl(rootpane.getClientProperty(WINDOW_CORNER_RADIUS));
+            }
         }
     }
 
@@ -782,6 +795,46 @@ public class WWindowPeer extends WPanelPeer implements WindowPeer,
         }
     }
 
+    @JBRApi.Provides("RoundedCornersManager")
+    private static void setRoundedCorners(Window window, Object params) {
+        Object peer = AWTAccessor.getComponentAccessor().getPeer(window);
+        if (peer instanceof WWindowPeer) {
+            ((WWindowPeer)peer).setRoundedCornersImpl(params);
+        } else if (window instanceof RootPaneContainer) {
+            JRootPane rootpane = ((RootPaneContainer)window).getRootPane();
+            if (rootpane != null) {
+                rootpane.putClientProperty(WINDOW_CORNER_RADIUS, params);
+            }
+        }
+    }
+
+    private void setRoundedCornersImpl(Object params) {
+        if (params instanceof String) {
+            setRoundedCorners(getRoundedType(params), false, 0);
+        } else if (params instanceof Object[]) {
+            Object[] values = (Object[]) params;
+            if (values.length == 2 && values[0] instanceof String && values[1] instanceof Color) {
+                Color color = (Color) values[1];
+                setRoundedCorners(getRoundedType(values[0]), true, color.getRGB());
+            }
+        }
+    }
+
+    private static int getRoundedType(Object params) {
+        if ("none".equals(params)) {
+            return  1;
+        }
+        if ("full".equals(params)) {
+            return 2;
+        }
+        if ("small".equals(params)) {
+            return 3;
+        }
+        return 0; // default
+    }
+
+    private native void setRoundedCorners(int type, boolean isBorderColor, int borderColor);
+
     native void updateWindowImpl(int[] data, int width, int height);
 
     @Override
@@ -792,16 +845,21 @@ public class WWindowPeer extends WPanelPeer implements WindowPeer,
     private void updateWindow(boolean repaint) {
         Window w = (Window)target;
         synchronized (getStateLock()) {
-            if (isOpaque || !w.isVisible() ||
+            if (!w.isVisible() ||
                 (w.getWidth() <= 0) || (w.getHeight() <= 0))
             {
                 return;
             }
-            TranslucentWindowPainter currentPainter = painter;
-            if (currentPainter != null) {
-                currentPainter.updateWindow(repaint);
-            } else if (log.isLoggable(PlatformLogger.Level.FINER)) {
-                log.finer("Translucent window painter is null in updateWindow");
+            if (!isOpaque) {
+                TranslucentWindowPainter currentPainter = painter;
+                if (currentPainter != null) {
+                    currentPainter.updateWindow(repaint);
+                } else if (log.isLoggable(PlatformLogger.Level.FINER)) {
+                    log.finer("Translucent window painter is null in updateWindow");
+                }
+            }
+            if (surfaceData instanceof BufferedSurfaceDataExt csd) {
+                csd.commit();
             }
         }
     }
@@ -832,6 +890,16 @@ public class WWindowPeer extends WPanelPeer implements WindowPeer,
         Graphics g = super.getGraphics();
         if (!(g instanceof SunGraphics2D)) return g;
         SunGraphics2D sg = (SunGraphics2D)g;
+
+        // Decorated Vulkan windows' surface only covers the client area,
+        // so we undo java2d's translation that assumes otherwise.
+        if (surfaceData instanceof Win32VKWindowSurfaceData) {
+            Insets insets = ((Window) target).getInsets();
+            if (insets.left != 0 || insets.top != 0) {
+                sg.translate(-insets.left, -insets.top);
+            }
+            return sg; // In this case, we don't want to use the following correction.
+        }
 
         // [tav] For the scaling graphics we need to compensate the toplevel insets rounding error
         // to place [0, 0] of the client area in its correct device pixel.
@@ -904,33 +972,5 @@ public class WWindowPeer extends WPanelPeer implements WindowPeer,
             }
         }
         return err;
-    }
-
-    private volatile List<Rectangle> customDecorHitTestSpots;
-    private volatile int customDecorTitleBarHeight = -1; // 0 can be a legal value when no title bar is expected
-
-    // called from client via reflection
-    private void setCustomDecorationHitTestSpots(List<Rectangle> hitTestSpots) {
-        this.customDecorHitTestSpots = new CopyOnWriteArrayList<>(hitTestSpots);
-    }
-
-    // called from client via reflection
-    private void setCustomDecorationTitleBarHeight(int height) {
-        if (height >= 0) customDecorTitleBarHeight = height;
-    }
-
-    // called from native
-    private boolean hitTestCustomDecoration(int x, int y) {
-        List<Rectangle> spots = customDecorHitTestSpots;
-        if (spots == null) return false;
-        for (Rectangle spot : spots) {
-            if (spot.contains(x, y)) return true;
-        }
-        return false;
-    }
-
-    // called from native
-    private int getCustomDecorationTitleBarHeight() {
-        return customDecorTitleBarHeight;
     }
 }

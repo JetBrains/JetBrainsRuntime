@@ -38,7 +38,10 @@ import sun.java2d.DisposerRecord;
 import java.awt.geom.Point2D;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.Set;
+import java.util.Arrays;
 import java.util.WeakHashMap;
+import java.util.stream.Collectors;
 
 public final class SunLayoutEngine {
 
@@ -66,13 +69,19 @@ public final class SunLayoutEngine {
         useFFM = "true".equals(prop);
     }
 
+    public static Set<String> getAvailableFeatures(Font2D font) {
+        long pFace = getFacePtr(font);
+        return (pFace != 0) ? Arrays.stream(getFeatures(pFace)).filter(elem -> elem != null).collect(Collectors.toSet())
+                : Set.of();
+    }
+
     // HarfBuzz keeps up to 5 code points (at most 10 UTF-16 chars) of context on each side.
     // See hb_buffer_t::CONTEXT_LENGTH in hb-buffer.hh
     // We use bigger margin to be on the safe side in case of a future change in HarfBuzz.
     private static final int HB_CONTEXT_LENGTH = 1024;
 
-    public static void layout(Font2D font, int script, FontStrikeDesc desc, float[] mat, int gmask,
-                       int baseIndex, TextRecord tr, int typo_flags,
+    public static void layout(Font2D font, int script, FontStrikeDesc desc, float[] mat, int slot, int slotShift,
+                       int baseIndex, TextRecord tr, boolean ltrDirection, String[] features,
                        Point2D.Float pt, GVData data) {
 
         FontStrike strike = font.getStrike(desc);
@@ -95,15 +104,17 @@ public final class SunLayoutEngine {
                 HBShaper.shape(font, strike, mat, face,
                         text, data, script,
                         start, limit, baseIndex, pt,
-                        typo_flags, gmask);
+                        ltrDirection, String.join(";", features),
+                        slot, slotShift);
             }
         } else {
             long pFace = getFacePtr(font);
             if (pFace != 0) {
                 shape(font, strike, mat, pFace,
-                    text, data, script,
-                    start, limit, baseIndex, pt,
-                    typo_flags, gmask);
+                        text, data, script,
+                        start, limit, baseIndex, pt,
+                        ltrDirection, String.join(";", features),
+                        slot, slotShift);
             }
         }
     }
@@ -114,7 +125,8 @@ public final class SunLayoutEngine {
               long pFace,
               char[] chars, GVData data,
               int script, int offset, int limit,
-              int baseIndex, Point2D.Float pt, int typo_flags, int slot);
+              int baseIndex, Point2D.Float pt, boolean ltrDirection, String features,
+              int slot, int slotShift);
 
     private static native long createFace(Font2D font,
                                           long platformNativeFontPtr);
@@ -146,4 +158,6 @@ public final class SunLayoutEngine {
             disposeFace(facePtr);
         }
     }
+
+    private static native String[] getFeatures(long pFace);
 }

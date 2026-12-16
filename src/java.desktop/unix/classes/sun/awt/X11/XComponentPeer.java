@@ -70,7 +70,6 @@ import sun.java2d.BackBufferCapsProvider;
 import sun.java2d.pipe.Region;
 import sun.util.logging.PlatformLogger;
 
-
 public class XComponentPeer extends XWindow implements ComponentPeer, DropTargetPeer,
     BackBufferCapsProvider
 {
@@ -586,6 +585,11 @@ public class XComponentPeer extends XWindow implements ComponentPeer, DropTarget
               // while waiting for native paint
               if (!isLayouting && !paintPending) {
                   paintArea.paint(target,false);
+                  XToolkit xToolkit = (XToolkit) XToolkit.getDefaultToolkit();
+                  if (xToolkit.needUpdateWindowAfterPaint()) {
+                      SunToolkit.executeOnEventHandlerThread(getTarget(),
+                              () -> xToolkit.flushOnscreenGraphics(target));
+                  }
               }
               return;
           case FocusEvent.FOCUS_LOST:

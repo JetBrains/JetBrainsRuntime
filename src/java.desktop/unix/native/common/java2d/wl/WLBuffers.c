@@ -140,7 +140,7 @@ DamageList_Add(DamageList* list, jint x, jint y, jint width, jint height)
             l = l->next;
         }
     }
-    
+
     // Keep the list sorted so that adjacent areas follow one another
     // in memory in hope that this facilitates faster damage copying.
     l = list;
@@ -305,7 +305,6 @@ struct WLDrawBuffer {
 struct WLSurfaceBufferManager {
     struct wl_surface * wlSurface;         // only accessed under showLock
     bool                sendBufferASAP;    // only accessed under showLock
-    int                 bgPixel;           // the pixel value to be used to clear new buffers
     int                 format;            // one of enum wl_shm_format
 
     struct wl_callback* wl_frame_callback; // only accessed under showLock
@@ -567,6 +566,23 @@ SurfaceBufferResize(WLSurfaceBufferManager * manager, WLSurfaceBuffer* buffer)
 }
 
 static void
+SurfaceBufferRecycle(WLSurfaceBuffer *buffer, WLSurfaceBufferManager *manager)
+{
+    if (buffer == NULL) {
+        return;
+    }
+
+    if (manager->wlSurface != NULL) {
+        // add to free list
+        buffer->next = manager->buffersFree;
+        manager->buffersFree = buffer;
+    } else {
+        // surface is NULL, dispose now
+        SurfaceBufferDestroy(buffer);
+    }
+}
+
+static void
 SurfaceBufferNotifyReleased(WLSurfaceBufferManager * manager, struct wl_buffer * wl_buffer)
 {
     assert(manager);
@@ -600,9 +616,7 @@ SurfaceBufferNotifyReleased(WLSurfaceBufferManager * manager, struct wl_buffer *
                 manager->buffersInUse = cur->next;
             }
 
-            // Add to the "free" list
-            cur->next = manager->buffersFree;
-            manager->buffersFree = cur;
+            SurfaceBufferRecycle(cur, manager);
             break;
         }
 
@@ -1008,10 +1022,6 @@ DrawBufferResize(WLSurfaceBufferManager * manager)
         manager->bufferForDraw.data = data;
         manager->bufferForDraw.bytesAllocated = requiredSize;
     }
-
-    for (jint i = 0; i < DrawBufferSizeInPixels(manager); ++i) {
-        manager->bufferForDraw.data[i] = manager->bgPixel;
-    }
 }
 
 static void ResetBuffers(WLSurfaceBufferManager * manager) {
@@ -1022,11 +1032,15 @@ static void ResetBuffers(WLSurfaceBufferManager * manager) {
     manager->bufferForDraw.resizePending = true;
     MUTEX_UNLOCK(manager->drawLock);
 
-    // All the damage refers to a surface that doesn't exist anymore; clean the lists
-    // in case these buffers will be re-used for a new surface
-    for (WLSurfaceBuffer* buffer = manager->buffersFree; buffer != NULL; buffer = buffer->next) {
-        DamageList_FreeAll(buffer->damageList);
-        buffer->damageList = NULL;
+    if (manager->bufferForShow.wlSurfaceBuffer) {
+        SurfaceBufferDestroy(manager->bufferForShow.wlSurfaceBuffer);
+        manager->bufferForShow.wlSurfaceBuffer = NULL;
+    }
+
+    while (manager->buffersFree) {
+        WLSurfaceBuffer * next = manager->buffersFree->next;
+        SurfaceBufferDestroy(manager->buffersFree);
+        manager->buffersFree = next;
     }
 
     for (WLSurfaceBuffer* buffer = manager->buffersInUse; buffer != NULL; buffer = buffer->next) {
@@ -1053,7 +1067,6 @@ HaveEnoughMemoryForWindow(jint width, jint height)
 WLSurfaceBufferManager *
 WLSBM_Create(jint width,
              jint height,
-             jint bgPixel,
              jint wlShmFormat,
              jobject surfaceDataWeakRef,
              BufferEventCallback frameSentCallback,
@@ -1076,7 +1089,6 @@ WLSBM_Create(jint width,
 
     manager->bufferForDraw.width = width;
     manager->bufferForDraw.height = height;
-    manager->bgPixel = bgPixel;
     manager->format = wlShmFormat;
     manager->surfaceDataWeakRef = surfaceDataWeakRef;
     manager->frameSentCallback = frameSentCallback;
@@ -1227,7 +1239,8 @@ WLSBM_SurfaceCommit(WLSurfaceBufferManager * manager)
 
     if (manager->wlSurface && !frameCallbackScheduled) {
         // Don't always send the frame immediately so as not to overwhelm Wayland
-        TrySendShowBufferToWayland(manager, manager->sendBufferASAP);
+        const bool hasSomethingToSend = (manager->bufferForDraw.damageList != NULL);
+        TrySendShowBufferToWayland(manager, manager->sendBufferASAP || hasSomethingToSend);
     }
     MUTEX_UNLOCK(manager->showLock);
 }
@@ -1267,10 +1280,10 @@ WLSBM_SizeChangeTo(WLSurfaceBufferManager * manager, jint width, jint height)
         manager->bufferForDraw.width  = width;
         manager->bufferForDraw.height = height;
         manager->bufferForDraw.resizePending = true;
-
-        // Send the buffer at the nearest commit as we want to make the change in size
-        // visible to the user.
-        manager->sendBufferASAP = true;
+        // Pretend the current buffer is empty as its scan line may be different
+        // making the existing content undisplayable anyway.
+        DamageList_FreeAll(manager->bufferForDraw.damageList);
+        manager->bufferForDraw.damageList = NULL;
 
         // Need to wait for WLSBM_SurfaceCommit() with the new content for
         // the buffer size, so there's no need for the frame event until then.

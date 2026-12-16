@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2022-2024, Oracle and/or its affiliates. All rights reserved.
- * Copyright (c) 2022-2024, JetBrains s.r.o.. All rights reserved.
+ * Copyright (c) 2022-2025, JetBrains s.r.o.. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,6 +24,8 @@
  * questions.
  */
 
+#include "relative-pointer-unstable-v1.h"
+#include "xdg-decoration-unstable-v1.h"
 #ifdef HEADLESS
     #error This file should not be included in headless library
 #endif
@@ -44,22 +46,13 @@
 #include <time.h>
 #include <dlfcn.h>
 
-#include "gtk-shell1-client-protocol.h"
-
 #include "jvm_md.h"
 #include "JNIUtilities.h"
 #include "awt.h"
 #include "sun_awt_wl_WLToolkit.h"
 #include "sun_awt_wl_WLDisplay.h"
-#include "WLRobotPeer.h"
-#include "WLGraphicsEnvironment.h"
 #include "memory_utils.h"
 #include "java_awt_event_KeyEvent.h"
-
-#ifdef WAKEFIELD_ROBOT
-#include "wakefield.h"
-#include "sun_awt_wl_WLRobotPeer.h"
-#endif
 
 #define CHECK_WL_INTERFACE(var, name) if (!(var)) { JNU_ThrowByName(env, "java/awt/AWTError", "Can't bind to the " name " interface"); }
 
@@ -68,27 +61,36 @@ extern JavaVM *jvm;
 struct wl_display *wl_display = NULL;
 struct wl_shm *wl_shm = NULL;
 struct wl_compositor *wl_compositor = NULL;
+struct wl_subcompositor *wl_subcompositor = NULL;
 struct xdg_wm_base *xdg_wm_base = NULL;
 struct wp_viewporter *wp_viewporter = NULL;
 struct xdg_activation_v1 *xdg_activation_v1 = NULL; // optional, check for NULL before use
-struct gtk_shell1* gtk_shell1 = NULL;
 struct wl_seat     *wl_seat = NULL;
-
 struct wl_keyboard *wl_keyboard; // optional, check for NULL before use
 struct wl_pointer  *wl_pointer; // optional, check for NULL before use
+struct zwp_relative_pointer_manager_v1* relative_pointer_manager; // optional, check for NULL before use
+static struct zwp_pointer_gestures_v1 *pointer_gestures; // optional, check for NULL before use
+struct zxdg_decoration_manager_v1* xdg_decoration_manager; // optional, check for NULL before use
 
 #define MAX_CURSOR_SCALE 100
 struct wl_cursor_theme *cursor_themes[MAX_CURSOR_SCALE] = {NULL};
 
-struct wl_surface *wl_surface_in_focus = NULL;
 struct wl_data_device_manager *wl_ddm = NULL;
 struct zwp_primary_selection_device_manager_v1 *zwp_selection_dm = NULL; // optional, check for NULL before use
+struct zxdg_output_manager_v1 *zxdg_output_manager_v1 = NULL; // optional, check for NULL before use
 
-uint32_t last_mouse_pressed_serial = 0;
-uint32_t last_pointer_enter_serial = 0;
-uint32_t last_input_or_focus_serial = 0;
+struct zwp_text_input_manager_v3 *zwp_text_input_manager = NULL; // optional, check for NULL before use
+struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager; // optional, check for NULL before use
+struct ext_data_control_manager_v1 *ext_data_control_manager = NULL; // optional, check for NULL before use
 
-static uint32_t num_of_outstanding_sync = 0;
+struct wp_cursor_shape_manager_v1 *wp_cursor_shape_manager; // optional, check for NULL before use
+
+int num_of_outstanding_sync = 0;
+static bool waiting_for_xdg_toplevel_icon_manager_done = false;
+
+static _Thread_local jthrowable pendingListenerException = NULL; // global ref
+static _Thread_local int pendingListenerExceptionCount = 0;
+#define MAX_PENDING_LISTENER_EXCEPTIONS 10
 
 // This group of definitions corresponds to declarations from awt.h
 jclass    tkClass = NULL;
@@ -124,10 +126,31 @@ static jfieldID yAxis_hasSteps120ValueFID;
 static jfieldID yAxis_vectorValueFID;
 static jfieldID yAxis_steps120ValueFID;
 
+static jmethodID handleWaylandLogMID;
+static jmethodID handleProtocolErrorMID;
 static jmethodID dispatchKeyboardKeyEventMID;
 static jmethodID dispatchKeyboardModifiersEventMID;
 static jmethodID dispatchKeyboardEnterEventMID;
 static jmethodID dispatchKeyboardLeaveEventMID;
+static jmethodID dispatchRelativePointerEventMID;
+static jmethodID dispatchPinchBeginEventMID;
+static jmethodID dispatchPinchUpdateEventMID;
+static jmethodID dispatchPinchEndEventMID;
+static jfieldID enablePinchAsCtrlWheelFID;
+static jmethodID handleToplevelIconSizeMID;
+
+static jmethodID isNativeInputMethodSupportEnabledMID;
+
+static jclass runnableClass;
+static jmethodID runnableRunMID;
+
+static jclass stringClass;
+static jmethodID stringBytesEncodingConstructorMID;
+static jmethodID stringGetBytesMID;
+static jobject standardCharsetsUTF8;
+
+static jclass throwableClass;
+static jmethodID throwableAddSuppressedMID;
 
 JNIEnv *getEnv() {
     JNIEnv *env;
@@ -194,8 +217,6 @@ wl_pointer_enter(void *data, struct wl_pointer *wl_pointer,
     pointer_event.surface         = surface;
     pointer_event.surface_x       = surface_x,
     pointer_event.surface_y       = surface_y;
-
-    last_pointer_enter_serial = serial;
 }
 
 static void
@@ -226,20 +247,20 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     pointer_event.serial           = serial;
     pointer_event.button           = button,
     pointer_event.state            = state;
-    if (state) {
-        last_mouse_pressed_serial = serial;
-    }
 }
 
 static void
 wl_pointer_axis(void *data, struct wl_pointer *wl_pointer, uint32_t time,
                 uint32_t axis, wl_fixed_t value)
 {
-    assert(axis < sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]));
+    if ( axis >= sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]) ) {
+        assert(axis < sizeof(pointer_event.axes) / sizeof(pointer_event.axes[0]));
+        return;
+    }
 
     pointer_event.axes[axis].has_vector_value = true;
     pointer_event.time                        = time;
-    pointer_event.axes[axis].vector_value     = value;
+    pointer_event.axes[axis].vector_value    += value;
 }
 
 static void
@@ -254,7 +275,10 @@ static void
 wl_pointer_axis_stop(void *data, struct wl_pointer *wl_pointer,
                      uint32_t time, uint32_t axis)
 {
-    assert(axis < sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]));
+    if ( axis >= sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]) ) {
+        assert(axis < sizeof(pointer_event.axes) / sizeof(pointer_event.axes[0]));
+        return;
+    }
 
     pointer_event.axes[axis].has_stop_event = true;
     pointer_event.time                      = time;
@@ -264,7 +288,10 @@ static void
 wl_pointer_axis_discrete(void *data, struct wl_pointer *wl_pointer,
                          uint32_t axis, int32_t discrete)
 {
-    assert(axis < sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]));
+    if ( axis >= sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]) ) {
+        assert(axis < sizeof(pointer_event.axes) / sizeof(pointer_event.axes[0]));
+        return;
+    }
 
     // wl_pointer::axis_discrete event is deprecated with wl_pointer version 8 - this event is not sent to clients
     //   supporting version 8 or later.
@@ -281,7 +308,10 @@ static void
 wl_pointer_axis_value120(void *data, struct wl_pointer *wl_pointer,
                          uint32_t axis, int32_t value120)
 {
-    assert(axis < sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]));
+    if ( axis >= sizeof(pointer_event.axes)/sizeof(pointer_event.axes[0]) ) {
+        assert(axis < sizeof(pointer_event.axes) / sizeof(pointer_event.axes[0]));
+        return;
+    }
 
     pointer_event.axes[axis].has_steps120_value = true;
     pointer_event.axes[axis].steps120_value     = value120;
@@ -334,15 +364,20 @@ wl_pointer_frame(void *data, struct wl_pointer *wl_pointer)
     jobject pointerEventRef = (*env)->CallStaticObjectMethod(env,
                                                              pointerEventClass,
                                                              pointerEventFactoryMID);
-    JNU_CHECK_EXCEPTION(env);
+    if (wlListenerCheckException(env)) {
+        goto finally;
+    }
 
     fillJavaPointerEvent(env, pointerEventRef);
     (*env)->CallStaticVoidMethod(env,
                                  tkClass,
                                  dispatchPointerEventMID,
                                  pointerEventRef);
-    JNU_CHECK_EXCEPTION(env);
+    if (wlListenerCheckException(env)) {
+        goto finally;
+    }
 
+finally:
     resetPointerEvent(&pointer_event);
 }
 
@@ -367,13 +402,13 @@ wl_keyboard_keymap(void *data, struct wl_keyboard *wl_keyboard, uint32_t format,
 {
     JNIEnv* env = getEnv();
     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
-        JNU_ThrowInternalError(env, "wl_keyboard_keymap supplied unknown keymap format");
+        wlListenerThrowInternalError(env, "wl_keyboard_keymap supplied unknown keymap format");
         return;
     }
 
     char *serializedKeymap = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
     if (serializedKeymap == MAP_FAILED) {
-        JNU_ThrowInternalError(env, "wl_keyboard_keymap: failed to memory-map keymap");
+        wlListenerThrowInternalError(env, "wl_keyboard_keymap: failed to memory-map keymap");
         return;
     }
 
@@ -387,37 +422,33 @@ static void
 wl_keyboard_enter(void *data, struct wl_keyboard *wl_keyboard,
                   uint32_t serial, struct wl_surface *surface, struct wl_array *keys)
 {
-    wl_surface_in_focus = surface;
-    last_input_or_focus_serial = serial;
-
     JNIEnv* env = getEnv();
     (*env)->CallStaticVoidMethod(env,
                                  tkClass,
                                  dispatchKeyboardEnterEventMID,
                                  serial, jlong_to_ptr(surface));
-    JNU_CHECK_EXCEPTION(env);
+    wlListenerCheckException(env);
 }
 
 static void
 wl_keyboard_key(void *data, struct wl_keyboard *wl_keyboard,
                 uint32_t serial, uint32_t time, uint32_t keycode, uint32_t state)
 {
-    wlSetKeyState(time, keycode, state ? true : false);
+    wlSetKeyState(serial, time, keycode, state ? true : false);
 }
 
 static void
 wl_keyboard_leave(void *data, struct wl_keyboard *wl_keyboard,
                   uint32_t serial, struct wl_surface *surface)
 {
-    wl_surface_in_focus = NULL;
-
     JNIEnv* env = getEnv();
+    wlHandleKeyboardLeave();
     (*env)->CallStaticVoidMethod(env,
                                  tkClass,
                                  dispatchKeyboardLeaveEventMID,
                                  serial,
                                  jlong_to_ptr(surface));
-    JNU_CHECK_EXCEPTION(env);
+    wlListenerCheckException(env);
 }
 
 static void
@@ -434,7 +465,7 @@ wl_keyboard_modifiers(void *data, struct wl_keyboard *wl_keyboard,
                                  tkClass,
                                  dispatchKeyboardModifiersEventMID,
                                  serial);
-    JNU_CHECK_EXCEPTION(env);
+    wlListenerCheckException(env);
 }
 
 static void
@@ -452,15 +483,16 @@ wlPostKeyEvent(const struct WLKeyEvent* event)
             env,
             tkClass,
             dispatchKeyboardKeyEventMID,
-            event->timestamp,
+            event->serial,
             event->id,
             event->keyCode,
             event->keyLocation,
             event->rawCode,
             event->extendedKeyCode,
-            event->keyChar
+            event->keyChar,
+            event->modifiers
     );
-    JNU_CHECK_EXCEPTION(env);
+    wlListenerCheckException(env);
 }
 
 static const struct wl_keyboard_listener wl_keyboard_listener = {
@@ -473,6 +505,64 @@ static const struct wl_keyboard_listener wl_keyboard_listener = {
 };
 
 static void
+wl_relative_motion(void *data,
+                   struct zwp_relative_pointer_v1 *zwp_relative_pointer_v1,
+                   uint32_t utime_hi,
+                   uint32_t utime_lo,
+                   wl_fixed_t dx,
+                   wl_fixed_t dy,
+                   wl_fixed_t dx_unaccel,
+                   wl_fixed_t dy_unaccel)
+{
+    double ddx = wl_fixed_to_double(dx);
+    double ddy = wl_fixed_to_double(dy);
+    JNIEnv* env = getEnv();
+
+    (*env)->CallStaticVoidMethod(env,
+                                 tkClass,
+                                 dispatchRelativePointerEventMID,
+                                 ddx, ddy);
+    wlListenerCheckException(env);
+}
+
+static const struct zwp_relative_pointer_v1_listener relative_pointer_listener = {
+    .relative_motion = wl_relative_motion
+};
+
+static void
+pinch_gesture_begin(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch,
+                    uint32_t serial, uint32_t time, struct wl_surface *surface, uint32_t fingers)
+{
+    JNIEnv* env = getEnv();
+    (*env)->CallStaticVoidMethod(env, tkClass, dispatchPinchBeginEventMID, ptr_to_jlong(surface), (jint)fingers);
+    wlListenerCheckException(env);
+}
+
+static void
+pinch_gesture_update(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch,
+                     uint32_t time, wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t scale, wl_fixed_t rotation)
+{
+    JNIEnv* env = getEnv();
+    (*env)->CallStaticVoidMethod(env, tkClass, dispatchPinchUpdateEventMID, wl_fixed_to_double(scale));
+    wlListenerCheckException(env);
+}
+
+static void
+pinch_gesture_end(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch,
+                  uint32_t serial, uint32_t time, int32_t cancelled)
+{
+    JNIEnv* env = getEnv();
+    (*env)->CallStaticVoidMethod(env, tkClass, dispatchPinchEndEventMID);
+    wlListenerCheckException(env);
+}
+
+static const struct zwp_pointer_gesture_pinch_v1_listener pinch_gesture_listener = {
+    .begin  = pinch_gesture_begin,
+    .update = pinch_gesture_update,
+    .end    = pinch_gesture_end
+};
+
+static void
 wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
 {
     const bool has_pointer  = capabilities & WL_SEAT_CAPABILITY_POINTER;
@@ -482,6 +572,21 @@ wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
         wl_pointer = wl_seat_get_pointer(wl_seat);
         if (wl_pointer != NULL) {
             wl_pointer_add_listener(wl_pointer, &wl_pointer_listener, NULL);
+            if (relative_pointer_manager != NULL) {
+                struct zwp_relative_pointer_v1* rptr
+                    = zwp_relative_pointer_manager_v1_get_relative_pointer(relative_pointer_manager,
+                                                                           wl_pointer);
+                if (rptr != NULL) {
+                    zwp_relative_pointer_v1_add_listener(rptr, &relative_pointer_listener, NULL);
+                }
+            }
+            if (pointer_gestures != NULL) {
+                struct zwp_pointer_gesture_pinch_v1* pinch
+                    = zwp_pointer_gestures_v1_get_pinch_gesture(pointer_gestures, wl_pointer);
+                if (pinch != NULL) {
+                    zwp_pointer_gesture_pinch_v1_add_listener(pinch, &pinch_gesture_listener, NULL);
+                }
+            }
         }
     } else if (!has_pointer && wl_pointer != NULL) {
         wl_pointer_release(wl_pointer);
@@ -538,13 +643,73 @@ static const struct wl_seat_listener wl_seat_listener = {
 };
 
 static void
+xdg_toplevel_icon_manager_icon_size(void *data,
+                                    struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager_v1,
+                                    int32_t size)
+{
+    (void)data;
+    (void)xdg_toplevel_icon_manager_v1;
+    JNIEnv* env = getEnv();
+    if (env == NULL) {
+        return;
+    }
+
+    (*env)->CallStaticVoidMethod(env, tkClass, handleToplevelIconSizeMID, size);
+    wlListenerCheckException(env);
+}
+
+static void
+xdg_toplevel_icon_manager_icon_size_done(void *data,
+                                         struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager_v1)
+{
+    (void)data;
+    (void)xdg_toplevel_icon_manager_v1;
+    waiting_for_xdg_toplevel_icon_manager_done = false;
+}
+
+static const struct xdg_toplevel_icon_manager_v1_listener xdg_toplevel_icon_manager_v1_listener = {
+    .icon_size = xdg_toplevel_icon_manager_icon_size,
+    .done = xdg_toplevel_icon_manager_icon_size_done,
+};
+
+
+static bool isNativeInputMethodSupportEnabled(void) {
+    // NB: make sure this default value is synchronized with the one used in
+    //     sun.awt.wl.WLToolkit#obtainWhetherToEnableNativeIMSupport
+    const bool deflt = true;
+    JNIEnv * const env = getEnv();
+    jboolean upcallResult;
+
+    if (env == NULL) {
+        return deflt;
+    }
+
+    upcallResult = (*env)->CallStaticBooleanMethod(env, tkClass, isNativeInputMethodSupportEnabledMID);
+    if ((*env)->ExceptionCheck(env) == JNI_TRUE) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        return deflt;
+    }
+
+    return (upcallResult == JNI_TRUE) ? true : false;
+}
+
+
+static void
 registry_global(void *data, struct wl_registry *wl_registry,
                 uint32_t name, const char *interface, uint32_t version)
 {
     if (strcmp(interface, wl_shm_interface.name) == 0) {
         wl_shm = wl_registry_bind( wl_registry, name, &wl_shm_interface, 1);
     } else if (strcmp(interface, wl_compositor_interface.name) == 0) {
-        wl_compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, 4);
+#if WL_SURFACE_OFFSET_SINCE_VERSION >= 5
+        uint32_t chosen_version = (version >= 5) ? 5 : 4;
+#else
+        uint32_t chosen_version = 4;
+#endif
+        wl_compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, chosen_version);
+    } else if (strcmp(interface, wl_subcompositor_interface.name) == 0) {
+        wl_subcompositor = wl_registry_bind(wl_registry, name, &wl_subcompositor_interface, 1);
     } else if (strcmp(interface, xdg_wm_base_interface.name) == 0) {
         // Need version 3, but can work with version 1.
         // The version will be checked at the point of use.
@@ -552,7 +717,6 @@ registry_global(void *data, struct wl_registry *wl_registry,
         xdg_wm_base = wl_registry_bind(wl_registry, name, &xdg_wm_base_interface, wm_base_version);
         if (xdg_wm_base != NULL) {
             xdg_wm_base_add_listener(xdg_wm_base, &xdg_wm_base_listener, NULL);
-            process_new_listener_before_end_of_init();
         }
     } else if (strcmp(interface, wl_seat_interface.name) == 0) {
         wl_seat = wl_registry_bind(wl_registry, name, &wl_seat_interface, 5);
@@ -560,46 +724,57 @@ registry_global(void *data, struct wl_registry *wl_registry,
             wl_seat_add_listener(wl_seat, &wl_seat_listener, NULL);
             process_new_listener_before_end_of_init();
         }
-    } else if (strcmp(interface, wl_output_interface.name) == 0) {
-        WLOutputRegister(wl_registry, name);
-        process_new_listener_before_end_of_init();
     } else if (strcmp(interface, xdg_activation_v1_interface.name) == 0) {
         xdg_activation_v1 = wl_registry_bind(wl_registry, name, &xdg_activation_v1_interface, 1);
-    } else if (strcmp(interface, gtk_shell1_interface.name) == 0) {
-        gtk_shell1 = wl_registry_bind(wl_registry, name, &gtk_shell1_interface, 1);
-    } else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
+    }
+    else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
+        relative_pointer_manager = wl_registry_bind(wl_registry, name, &zwp_relative_pointer_manager_v1_interface, 1);
+    }
+    else if (strcmp(interface, zwp_pointer_gestures_v1_interface.name) == 0) {
+        JNIEnv *env = getEnv();
+        if (env != NULL && (*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)) {
+            pointer_gestures = wl_registry_bind(wl_registry, name, &zwp_pointer_gestures_v1_interface, 1);
+        }
+    }
+    else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
       wl_ddm = wl_registry_bind(wl_registry, name,&wl_data_device_manager_interface, 3);
     } else if (strcmp(interface, zwp_primary_selection_device_manager_v1_interface.name) == 0) {
         zwp_selection_dm = wl_registry_bind(wl_registry, name, &zwp_primary_selection_device_manager_v1_interface, 1);
     } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
         wp_viewporter = wl_registry_bind(wl_registry, name, &wp_viewporter_interface, 1);
-    }
+    } else if (strcmp(interface, zxdg_output_manager_v1_interface.name) == 0) {
+        uint32_t versionToBind = version >= 3 ? 3 : version;
+        zxdg_output_manager_v1 = wl_registry_bind(wl_registry, name, &zxdg_output_manager_v1_interface, versionToBind);
+    } else if (strcmp(interface, zwp_text_input_manager_v3_interface.name) == 0) {
+        // If the requested version is higher than the provided one by the compositor,
+        //   the event loop may shut down as soon as it gets launched (wl_display_dispatch will return -1),
+        //   so let's protect from this since the component being obtained is not vital for work.
+        const uint32_t versionToBind = 1;
 
-#ifdef WAKEFIELD_ROBOT
-    else if (strcmp(interface, wakefield_interface.name) == 0) {
-        wakefield = wl_registry_bind(wl_registry, name, &wakefield_interface, 1);
-        if (wakefield != NULL) {
-            wakefield_add_listener(wakefield, &wakefield_listener, NULL);
-            robot_queue = wl_display_create_queue(wl_display);
-            if (robot_queue == NULL) {
-                J2dTrace(J2D_TRACE_ERROR, "WLToolkit: Failed to create wakefield robot queue\n");
-                wakefield_destroy(wakefield);
-                wakefield = NULL;
-            } else {
-                wl_proxy_set_queue((struct wl_proxy*)wakefield, robot_queue);
+        if (isNativeInputMethodSupportEnabled()) {
+            if (versionToBind <= version) {
+                zwp_text_input_manager = wl_registry_bind(wl_registry, name, &zwp_text_input_manager_v3_interface, versionToBind);
             }
-            // TODO: call before destroying the display:
-            //  wl_event_queue_destroy(robot_queue);
         }
+    } else if (strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0) {
+        xdg_decoration_manager = wl_registry_bind(wl_registry, name, &zxdg_decoration_manager_v1_interface, 1);
+    } else if (strcmp(interface, xdg_toplevel_icon_manager_v1_interface.name) == 0) {
+        xdg_toplevel_icon_manager = wl_registry_bind(wl_registry, name, &xdg_toplevel_icon_manager_v1_interface, 1);
+        if (xdg_toplevel_icon_manager != NULL) {
+            waiting_for_xdg_toplevel_icon_manager_done = true;
+            xdg_toplevel_icon_manager_v1_add_listener(xdg_toplevel_icon_manager, &xdg_toplevel_icon_manager_v1_listener, NULL);
+        }
+    } else if(strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+        wp_cursor_shape_manager = wl_registry_bind(wl_registry, name, &wp_cursor_shape_manager_v1_interface, 1);
+    } else if (strcmp(interface, ext_data_control_manager_v1_interface.name) == 0) {
+        ext_data_control_manager = wl_registry_bind(wl_registry, name, &ext_data_control_manager_v1_interface, 1);
     }
-#endif
 }
 
 static void
 registry_global_remove(void *data, struct wl_registry *wl_registry, uint32_t name)
 {
-    WLOutputDeregister(wl_registry, name);
-    // TODO: also handle wl_seat removal
+    // TODO: handle wl_seat removal
 }
 
 static const struct wl_registry_listener wl_registry_listener = {
@@ -635,7 +810,7 @@ initJavaRefs(JNIEnv *env, jclass clazz)
                                                                "()V"),
                       JNI_FALSE);
 
-    CHECK_NULL_RETURN(awtNotifyMID = (*env)->GetStaticMethodID(env, tkClass,
+    CHECK_NULL_RETURN(awtNotifyAllMID = (*env)->GetStaticMethodID(env, tkClass,
                                                                "awtLockNotifyAll",
                                                                "()V"),
                       JNI_FALSE);
@@ -645,6 +820,11 @@ initJavaRefs(JNIEnv *env, jclass clazz)
     CHECK_NULL_RETURN(dispatchPointerEventMID = (*env)->GetStaticMethodID(env, tkClass,
                                                                           "dispatchPointerEvent",
                                                                           "(Lsun/awt/wl/WLPointerEvent;)V"),
+                      JNI_FALSE);
+
+    CHECK_NULL_RETURN(handleToplevelIconSizeMID = (*env)->GetStaticMethodID(env, tkClass,
+                                                                            "handleToplevelIconSize",
+                                                                            "(I)V"),
                       JNI_FALSE);
 
     CHECK_NULL_RETURN(pointerEventClass = (*env)->FindClass(env,
@@ -690,6 +870,11 @@ initJavaRefs(JNIEnv *env, jclass clazz)
     CHECK_NULL_RETURN(yAxis_vectorValueFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_vectorValue", "D"), JNI_FALSE);
     CHECK_NULL_RETURN(yAxis_steps120ValueFID = (*env)->GetFieldID(env, pointerEventClass, "yAxis_steps120Value", "I"), JNI_FALSE);
 
+    CHECK_NULL_RETURN(handleWaylandLogMID = (*env)->GetStaticMethodID(env, tkClass, "handleWaylandLog", "(Ljava/lang/String;)V"), JNI_FALSE);
+    CHECK_NULL_RETURN(handleProtocolErrorMID = (*env)->GetStaticMethodID(env, tkClass,
+                                                                              "handleProtocolError",
+                                                                              "(Ljava/lang/String;IJ)V"),
+                      JNI_FALSE);
     CHECK_NULL_RETURN(dispatchKeyboardEnterEventMID = (*env)->GetStaticMethodID(env, tkClass,
                                                                                 "dispatchKeyboardEnterEvent",
                                                                                 "(JJ)V"),
@@ -700,17 +885,59 @@ initJavaRefs(JNIEnv *env, jclass clazz)
                       JNI_FALSE);
     CHECK_NULL_RETURN(dispatchKeyboardKeyEventMID = (*env)->GetStaticMethodID(env, tkClass,
                                                                               "dispatchKeyboardKeyEvent",
-                                                                              "(JIIIIIC)V"),
+                                                                              "(JIIIIICI)V"),
                       JNI_FALSE);
     CHECK_NULL_RETURN(dispatchKeyboardModifiersEventMID = (*env)->GetStaticMethodID(env, tkClass,
                                                                                     "dispatchKeyboardModifiersEvent",
                                                                                     "(J)V"),
                       JNI_FALSE);
+    CHECK_NULL_RETURN(dispatchRelativePointerEventMID = (*env)->GetStaticMethodID(env, tkClass,
+                                                                          "dispatchRelativePointerEvent",
+                                                                          "(DD)V"),
+                      JNI_FALSE);
+    CHECK_NULL_RETURN(dispatchPinchBeginEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchBeginEvent", "(JI)V"), JNI_FALSE);
+    CHECK_NULL_RETURN(dispatchPinchUpdateEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchUpdateEvent", "(D)V"), JNI_FALSE);
+    CHECK_NULL_RETURN(dispatchPinchEndEventMID = (*env)->GetStaticMethodID(env, tkClass, "dispatchPinchEndEvent", "()V"), JNI_FALSE);
+    CHECK_NULL_RETURN(enablePinchAsCtrlWheelFID = (*env)->GetStaticFieldID(env, tkClass, "ENABLE_PINCH_AS_CTRL_WHEEL", "Z"), JNI_FALSE);
+
+    CHECK_NULL_RETURN(isNativeInputMethodSupportEnabledMID = (*env)->GetStaticMethodID(env, tkClass,
+                                                                                       "isNativeInputMethodSupportEnabled",
+                                                                                       "()Z"),
+                      JNI_FALSE);
+
+    CHECK_NULL_RETURN(runnableClass = (*env)->FindClass(env, "java/lang/Runnable"), JNI_FALSE);
+    CHECK_NULL_THROW_OOME_RETURN(env,
+                                 runnableClass = (jclass)(*env)->NewGlobalRef(env, runnableClass),
+                                 "Allocation of a global reference to java.lang.Runnable failed",
+                                 JNI_FALSE);
+    CHECK_NULL_RETURN(runnableRunMID = (*env)->GetMethodID(env, runnableClass, "run", "()V"), JNI_FALSE);
+
+    CHECK_NULL_RETURN(stringClass = (*env)->FindClass(env, "java/lang/String"), JNI_FALSE);
+    CHECK_NULL_THROW_OOME_RETURN(env, stringClass = (jclass)(*env)->NewGlobalRef(env, stringClass),
+        "Allocation of a global reference to java.lang.String failed", JNI_FALSE);
+    CHECK_NULL_RETURN(stringBytesEncodingConstructorMID = (*env)->GetMethodID(env, stringClass, "<init>", "([BLjava/nio/charset/Charset;)V"), JNI_FALSE);
+    CHECK_NULL_RETURN(stringGetBytesMID = (*env)->GetMethodID(env, stringClass, "getBytes", "(Ljava/nio/charset/Charset;)[B"), JNI_FALSE);
+
+    jclass standardCharsetsClass = NULL;
+    jfieldID standardCharsetsUTF8FID = NULL;
+
+    CHECK_NULL_RETURN(standardCharsetsClass = (*env)->FindClass(env, "java/nio/charset/StandardCharsets"), JNI_FALSE);
+    CHECK_NULL_RETURN(standardCharsetsUTF8FID = (*env)->GetStaticFieldID(env, standardCharsetsClass, "UTF_8", "Ljava/nio/charset/Charset;"), JNI_FALSE);
+    CHECK_NULL_RETURN(standardCharsetsUTF8 = (*env)->GetStaticObjectField(env, standardCharsetsClass, standardCharsetsUTF8FID), JNI_FALSE);
+    CHECK_NULL_THROW_OOME_RETURN(env, standardCharsetsUTF8 = (*env)->NewGlobalRef(env, standardCharsetsUTF8),
+        "Allocation of global reference to java.nio.charset.StandardCharsets.UTF_8 failed", JNI_FALSE);
+
+    CHECK_NULL_RETURN(throwableClass = (*env)->FindClass(env, "java/lang/Throwable"), JNI_FALSE);
+    CHECK_NULL_THROW_OOME_RETURN(env,
+                                 throwableClass = (jclass)(*env)->NewGlobalRef(env, throwableClass),
+                                 "Allocation of a global reference to java.lang.Throwable failed",
+                                 JNI_FALSE);
+    CHECK_NULL_RETURN(throwableAddSuppressedMID = (*env)->GetMethodID(env, throwableClass, "addSuppressed", "(Ljava/lang/Throwable;)V"), JNI_FALSE);
 
     jclass wlgeClass = (*env)->FindClass(env, "sun/awt/wl/WLGraphicsEnvironment");
     CHECK_NULL_RETURN(wlgeClass, JNI_FALSE);
 
-    return WLGraphicsEnvironment_initIDs(env, wlgeClass);
+    return JNI_TRUE;
 }
 
 // Reading cursor theme/size using 'gsettings' command line tool proved to be faster than initializing GTK and reading
@@ -770,14 +997,14 @@ getCursorTheme(int scale) {
     if (!cursor_themes[scale]) {
         J2dTrace(J2D_TRACE_ERROR, "WLToolkit: Failed to load cursor theme\n");
     }
-    
+
     return cursor_themes[scale];
 }
 
 static void
 finalizeInit(JNIEnv *env) {
     // NB: we are NOT on EDT here so shouldn't dispatch EDT-sensitive stuff
-    while (num_of_outstanding_sync > 0) {
+    while (num_of_outstanding_sync > 0 || waiting_for_xdg_toplevel_icon_manager_done) {
         // There are outstanding events that carry information essential for the toolkit
         // to be fully operational, such as, for example, the number of outputs.
         // Those events were subscribed to when handling globals in registry_global().
@@ -809,16 +1036,45 @@ Java_sun_awt_wl_WLDisplay_connect(JNIEnv *env, jobject obj)
     return ptr_to_jlong(wl_display_connect(NULL));
 }
 
+static void
+libwaylandLoggingCallback(const char *fmt, va_list args)
+{
+    char buf[4096];
+    vsnprintf(buf, sizeof buf, fmt, args);
+    // NOTE: vsnprintf always null-terminates the buffer
+
+    JNIEnv *env = getEnv();
+    jstring message = wlUtf8ToJavaString(env, buf);
+    if (!(*env)->ExceptionCheck(env)) {
+        (*env)->CallStaticVoidMethod(env, tkClass, handleWaylandLogMID, message);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        fprintf(stderr, "libwayland-client: %s", buf);
+    }
+    (*env)->DeleteLocalRef(env, message);
+}
+
 JNIEXPORT void JNICALL
-Java_sun_awt_wl_WLToolkit_initIDs(JNIEnv *env, jclass clazz, jlong displayPtr)
+Java_sun_awt_wl_WLToolkit_initLibwaylandLogging(JNIEnv *env, jclass clazz)
+{
+    wl_log_set_handler_client(libwaylandLoggingCallback);
+}
+
+JNIEXPORT void JNICALL
+Java_sun_awt_wl_WLToolkit_initIDs(JNIEnv *env, jclass clazz)
+{
+    if (!initJavaRefs(env, clazz)) {
+        JNU_ThrowInternalError(env, "Failed to find Wayland toolkit internal classes");
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_sun_awt_wl_WLToolkit_initDisplay(JNIEnv *env, jclass clazz, jlong displayPtr)
 {
     assert (displayPtr != 0);
     wl_display = jlong_to_ptr(displayPtr);
-
-    if (!initJavaRefs(env, clazz)) {
-        JNU_ThrowInternalError(env, "Failed to find Wayland toolkit internal classes");
-        return;
-    }
 
     struct wl_registry *wl_registry = wl_display_get_registry(wl_display);
     if (wl_registry == NULL) {
@@ -831,14 +1087,226 @@ Java_sun_awt_wl_WLToolkit_initIDs(JNIEnv *env, jclass clazz, jlong displayPtr)
     // will have to be processed later in finalize_init().
     if (wl_display_roundtrip(wl_display) < 0) {
         JNU_ThrowByName(env, "java/awt/AWTError", "wl_display_roundtrip() failed");
+    }
+    if (wlRethrowPendingListenerException(env)) {
         return;
     }
 
     J2dTrace(J2D_TRACE_INFO, "WLToolkit: Connection to display(%p) established\n", wl_display);
 
     finalizeInit(env);
+    if (wlRethrowPendingListenerException(env)) {
+        return;
+    }
 
     checkInterfacesPresent(env);
+}
+
+JNIEXPORT void JNICALL
+Java_sun_awt_wl_WLToolkit_waitForSyncDuringInit(JNIEnv *env, jclass clazz)
+{
+    if (wl_display_dispatch(wl_display) < 0) {
+        JNU_ThrowByName(env, "java/awt/AWTError", "wl_display_dispatch() failed");
+    }
+    wlRethrowPendingListenerException(env);
+}
+
+static bool
+wlCheckProtocolError(JNIEnv *env)
+{
+    assert(env != NULL);
+    if (errno != EPROTO) {
+        return false;
+    }
+
+    const struct wl_interface *interface = NULL;
+    uint32_t object_id = 0;
+    uint32_t error_code = wl_display_get_protocol_error(wl_display, &interface, &object_id);
+
+    jstring interfaceJavaString = NULL;
+    if (interface != NULL) {
+        interfaceJavaString = wlUtf8ToJavaString(env, interface->name);
+        EXCEPTION_CLEAR(env);
+    }
+
+    // This will throw an exception
+    (*env)->CallStaticVoidMethod(env, tkClass, handleProtocolErrorMID, interfaceJavaString, (jint)error_code, (jlong)object_id);
+    bool result = (*env)->ExceptionCheck(env) == JNI_TRUE;
+
+    if (interfaceJavaString != NULL) {
+        (*env)->DeleteLocalRef(env, interfaceJavaString);
+    }
+
+    return result;
+}
+
+bool
+wlListenerCheckException(JNIEnv *env)
+{
+    jthrowable exception = (*env)->ExceptionOccurred(env);
+    if (exception == NULL) {
+        return false;
+    }
+
+    // 'exception' is a local ref at this point, it's okay to call ExceptionClear
+    (*env)->ExceptionClear(env);
+
+    ++pendingListenerExceptionCount;
+    if (pendingListenerExceptionCount > MAX_PENDING_LISTENER_EXCEPTIONS) {
+        (*env)->DeleteLocalRef(env, exception);
+        return true;
+    }
+
+    if (pendingListenerException == NULL) {
+        pendingListenerException = (*env)->NewGlobalRef(env, exception);
+    } else {
+        (*env)->CallVoidMethod(env, pendingListenerException, throwableAddSuppressedMID, exception);
+    }
+
+    // Check if our handling code has thrown.
+    // If it did, it's probably OOM or another serious error, nothing better to do other than log it.
+    // Also log the underlying exception.
+    bool hasException = (*env)->ExceptionCheck(env);
+    if (hasException || pendingListenerException == NULL) {
+        if (hasException) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+        (*env)->Throw(env, exception);
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+
+    (*env)->DeleteLocalRef(env, exception);
+    return true;
+}
+
+void
+wlListenerThrowInternalError(JNIEnv *env, const char *message)
+{
+    JNU_ThrowInternalError(env, message);
+    wlListenerCheckException(env);
+}
+
+jstring
+wlUtf8ToJavaString(JNIEnv *env, const char *cstring)
+{
+    assert(env != NULL);
+    if (cstring == NULL) {
+        return NULL;
+    }
+
+    jbyteArray bytes = NULL;
+    jstring result = NULL;
+
+    size_t n = strlen(cstring);
+
+    if (n > (size_t)INT32_MAX) {
+        JNU_ThrowIllegalArgumentException(env, "Passed string is larger than INT32_MAX bytes");
+        goto out;
+    }
+
+    bytes = (*env)->NewByteArray(env, (jint)n);
+    if ((*env)->ExceptionCheck(env) || bytes == NULL) {
+        goto out;
+    }
+
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jint)n, (const jbyte*)cstring);
+    if ((*env)->ExceptionCheck(env)) {
+        // can't happen
+        goto out;
+    }
+
+    result = (*env)->NewObject(env, stringClass, stringBytesEncodingConstructorMID, bytes, standardCharsetsUTF8);
+
+out:
+    if (bytes != NULL) {
+        (*env)->DeleteLocalRef(env, bytes);
+    }
+    return result;
+}
+
+char *
+wlJavaStringToUtf8(JNIEnv *env, jstring string)
+{
+    assert(env != NULL);
+    if (string == NULL) {
+        return NULL;
+    }
+
+    char *result = NULL;
+    jbyteArray bytes = (*env)->CallObjectMethod(env, string, stringGetBytesMID, standardCharsetsUTF8);
+    jint byteLength = 0;
+    size_t n = 0;
+
+    if ((*env)->ExceptionCheck(env) || bytes == NULL) {
+        goto error;
+    }
+
+    byteLength = (*env)->GetArrayLength(env, bytes);
+    assert(byteLength >= 0);
+    n = (size_t)byteLength;
+
+    result = malloc(n + 1);
+    if (result == NULL) {
+        JNU_ThrowOutOfMemoryError(env, "malloc() failed");
+        goto error;
+    }
+
+    (*env)->GetByteArrayRegion(env, bytes, 0, byteLength, (jbyte*)result);
+    if ((*env)->ExceptionCheck(env)) {
+        // can't happen
+        goto error;
+    }
+
+    result[n] = '\0';
+    (*env)->DeleteLocalRef(env, bytes);
+    return result;
+
+error:
+    free(result);
+    if (bytes != NULL) {
+        (*env)->DeleteLocalRef(env, bytes);
+    }
+    return NULL;
+}
+
+bool
+wlRethrowPendingListenerException(JNIEnv *env)
+{
+    pendingListenerExceptionCount = 0;
+
+    if (pendingListenerException == NULL) {
+        return (*env)->ExceptionCheck(env);
+    }
+
+    jthrowable pending = pendingListenerException;
+    pendingListenerException = NULL;
+
+    jthrowable current = (*env)->ExceptionOccurred(env);
+
+    if (current != NULL) {
+        (*env)->ExceptionClear(env);
+        (*env)->CallVoidMethod(env, current, throwableAddSuppressedMID, pending);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        (*env)->Throw(env, current);
+        (*env)->DeleteLocalRef(env, current);
+    } else {
+        (*env)->Throw(env, pending);
+    }
+
+    (*env)->DeleteGlobalRef(env, pending);
+
+    return true;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_sun_awt_wl_WLToolkit_isSSDAvailableImpl
+  (JNIEnv *env, jobject cls)
+{
+    return xdg_decoration_manager != NULL;
 }
 
 JNIEXPORT void JNICALL
@@ -848,7 +1316,11 @@ Java_sun_awt_wl_WLToolkit_dispatchEventsOnEDT
     // Dispatch all the events on the display's default event queue.
     // The handlers of those events will be called from here, i.e. on EDT,
     // and therefore must not block indefinitely.
-    wl_display_dispatch_pending(wl_display);
+    if (wl_display_dispatch_pending(wl_display) == -1) {
+        wlCheckProtocolError(env);
+    }
+
+    wlRethrowPendingListenerException(env);
 }
 
 /**
@@ -890,6 +1362,11 @@ wlFlushToServer(JNIEnv *env)
         }
     }
 
+    if (rc < 0 && wlCheckProtocolError(env)) {
+        // an exception was thrown by wlCheckProtocolError
+        return sun_awt_wl_WLToolkit_READ_RESULT_ERROR;
+    }
+
     if (rc < 0 && errno != EPIPE) {
         JNU_ThrowByName(env, "java/awt/AWTError", "Wayland display error flushing data out to the server");
         return sun_awt_wl_WLToolkit_READ_RESULT_ERROR;
@@ -905,26 +1382,37 @@ Java_sun_awt_wl_WLToolkit_flushImpl
     (void) wlFlushToServer(env);
 }
 
-JNIEXPORT void JNICALL
-Java_sun_awt_wl_WLToolkit_dispatchNonDefaultQueuesImpl
-  (JNIEnv *env, jobject obj)
+static void sync_callback_done(void *data, struct wl_callback *wl_callback, uint32_t callback_data)
 {
-#ifdef WAKEFIELD_ROBOT
-    if (!robot_queue) {
+    (void)callback_data;
+    jobject callback = (jobject)data;
+    JNIEnv *env = getEnv();
+    if (env != NULL && callback != NULL) {
+        (*env)->CallVoidMethod(env, callback, runnableRunMID);
+        wlListenerCheckException(env);
+        (*env)->DeleteGlobalRef(env, callback);
+    }
+    wl_callback_destroy(wl_callback);
+}
+
+JNIEXPORT void JNICALL
+Java_sun_awt_wl_WLToolkit_syncCallbackImpl(JNIEnv *env, jclass tk, jobject callbackObj)
+{
+    (void)tk;
+
+    struct wl_callback *wl_callback = wl_display_sync(wl_display);
+    CHECK_NULL_THROW_OOME(env, wl_callback, "wl_display_sync()");
+
+    callbackObj = (*env)->NewGlobalRef(env, callbackObj);
+    if (callbackObj == NULL) {
+        wl_callback_destroy(wl_callback);
         return;
     }
 
-    int rc = 0;
-
-    while (rc >= 0) {
-        // Dispatch pending events on the wakefield queue
-        rc = wl_display_dispatch_queue(wl_display, robot_queue);
-    }
-
-    // Simply return in case of any error; the actual error reporting (exception)
-    // and/or shutdown will happen on the "main" toolkit thread AWT-Wayland,
-    // see readEvents() below.
-#endif
+    static const struct wl_callback_listener listener = {
+        .done = sync_callback_done,
+    };
+    wl_callback_add_listener(wl_callback, &listener, callbackObj);
 }
 
 JNIEXPORT jint JNICALL
@@ -978,6 +1466,25 @@ Java_sun_awt_wl_WLToolkit_readEvents
     } else {
         wl_display_cancel_read(wl_display);
         return sun_awt_wl_WLToolkit_READ_RESULT_FINISHED_NO_EVENTS;
+    }
+}
+
+// Wait for a roundtrip in a separate queue.
+// We can't use the default queue, because we're already holding awtLock at this point.
+// Using a separate queue will only make sure that the *server* has produced events and put them in the respective queues,
+// those events are not yet (and don't need to be) processed by JBR yet.
+JNIEXPORT void JNICALL
+Java_sun_awt_wl_WLToolkit_roundtripForSyncBeforePopupMap
+  (JNIEnv *env, jclass clazz)
+{
+    struct wl_event_queue *queue = wl_display_create_queue(wl_display);
+    if (queue == NULL) {
+        return;
+    }
+    int rc = wl_display_roundtrip_queue(wl_display, queue);
+    wl_event_queue_destroy(queue);
+    if (rc < 0) {
+        wlCheckProtocolError(env);
     }
 }
 

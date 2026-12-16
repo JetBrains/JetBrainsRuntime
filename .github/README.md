@@ -33,7 +33,7 @@ can be found on the [releases page](https://github.com/JetBrains/JetBrainsRuntim
 
 | IDE Version | Latest JBR                                                                                              | Date Released |
 |-------------|---------------------------------------------------------------------------------------------------------|---------------|
-| 2025.3      | [21.0.11-b1163.136](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-21.0.13.1b1163.136)| 14-Dec-2026   |
+| 2025.3      | [21.0.13.1-b1163.136](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-21.0.13.1b1163.136)| 14-Dec-2026   |
 | 2025.2      | [21.0.9-b1038.78](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-21.0.9b1038.78)| 03-Dec-2025   |
 | 2025.1      | [21.0.9-b895.149](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-21.0.9b895.149)| 03-Dec-2025   |
 | 2024.3      | [21.0.6-b631.52](https://github.com/JetBrains/JetBrainsRuntime/releases/tag/jbr-release-21.0.7b631.52)  | 15-May-2025   |
@@ -145,16 +145,22 @@ coverage of all the details.
 > It would usually have meaningful advice on how to solve the problem.
 
 ### Linux (Docker)
-Create a container (use the `mkdocker...` variant for your architecture):
+Download an image from [Docker Hub](https://hub.docker.com/repository/docker/jetbrains/runtime/general) related to your architecture:
 ```
-$ cd jb/project/docker
-$ ./mkdocker_x86_64.sh
-...
-Successfully built 942ea9900054
+$ docker pull jetbrains/runtime:oraclelinux8_aarch64
 ```
-Run these commands in the new container:
+or
 ```
-$ docker run -v `pwd`../../../../:/JetBrainsRuntime -it 942ea9900054
+$ docker pull jetbrains/runtime:oraclelinux8_x64
+```
+Create and run a new container from the downloaded image
+```
+$ docker run -v $JetBrainsRuntime:/JetBrainsRuntime -it jetbrains/runtime:oraclelinux8_[arch]
+```
+where `$JetBrainsRuntime` is a full path to the directory where the repository was cloned to.
+
+Run these commands in the container:
+```
 # cd /JetBrainsRuntime
 # sh ./configure
 # make images
@@ -167,7 +173,7 @@ $ sudo apt-get install autoconf make build-essential libx11-dev libxext-dev libx
        libxt-dev libxrandr-dev libcups2-dev libfontconfig1-dev libasound2-dev libspeechd-dev libwayland-dev \
        wayland-protocols libxkbcommon-x11-0 libdbus-1-dev
 ```
-Get Java 22 (for instance, [Azul Zulu Builds of OpenJDK 22](https://www.azul.com/downloads/?version=java-22&os=linux&package=jdk#zulu)).
+Get Java 23 (for instance, [Azul Zulu Builds of OpenJDK 23](https://www.azul.com/downloads/?version=java-23&os=linux&package=jdk#zulu)).
 
 Then run the following:
 ```

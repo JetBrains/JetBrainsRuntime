@@ -28,6 +28,8 @@ package sun.awt.wl;
 import java.awt.*;
 import java.awt.event.WindowEvent;
 import java.awt.peer.FramePeer;
+import java.util.function.UnaryOperator;
+
 import sun.awt.AWTAccessor;
 import sun.util.logging.PlatformLogger;
 
@@ -75,7 +77,7 @@ public class WLFramePeer extends WLDecoratedPeer implements FramePeer {
 
     @Override
     public boolean isInteractivelyResizable() {
-        return getFrame().isResizable() && !isMaximized();
+        return getFrame().isResizable() && !isMaximized() && !isFullscreen();
     }
 
     @Override
@@ -154,11 +156,17 @@ public class WLFramePeer extends WLDecoratedPeer implements FramePeer {
     }
 
     @Override
-    void notifyConfigured(int newSurfaceX, int newSurfaceY, int newSurfaceWidth, int newSurfaceHeight, boolean active, boolean maximized) {
-        int widthBefore = getWidth();
-        int heightBefore = getHeight();
+    void notifyConfigured(int newSurfaceX, int newSurfaceY, int newSurfaceWidth, int newSurfaceHeight,
+                          boolean active, boolean maximized, boolean fullscreen) {
+        final WLGeometry geometry = this.getGeometry();
+        int widthBefore = geometry.javaWidth();
+        int heightBefore = geometry.javaHeight();
+        boolean notifyOfDecorationChange = isFullscreen() ^ fullscreen;
 
-        super.notifyConfigured(newSurfaceX, newSurfaceY, newSurfaceWidth, newSurfaceHeight, active, maximized);
+        super.notifyConfigured(newSurfaceX, newSurfaceY, newSurfaceWidth, newSurfaceHeight,
+                active, maximized, fullscreen);
+
+        UnaryOperator<WLGeometry> geometryUpdate = null;
 
         synchronized (getStateLock()) {
             int oldState = state;
@@ -170,15 +178,25 @@ public class WLFramePeer extends WLDecoratedPeer implements FramePeer {
                     widthBeforeMaximized = widthBefore;
                     heightBeforeMaximized = heightBefore;
                 } else if (clientDecidesDimension && widthBeforeMaximized > 0 && heightBeforeMaximized > 0) {
-                    performUnlocked(() -> target.setSize(widthBeforeMaximized, heightBeforeMaximized));
+                    final Dimension size = constrainSize(widthBeforeMaximized, heightBeforeMaximized);
+                    geometryUpdate = g -> g.withJavaSize(size.width, size.height);
                 }
                 WLToolkit.postEvent(new WindowEvent(getFrame(), WindowEvent.WINDOW_STATE_CHANGED, oldState, state));
-                notifyClientDecorationsChanged();
+                notifyOfDecorationChange = true;
             }
+        }
+
+        if (geometryUpdate != null) {
+            updateGeometry(geometryUpdate, GeometryUpdateReason.CONFIGURE_CLIENT_CHOSEN);
+        }
+
+        if (notifyOfDecorationChange) {
+            notifyClientDecorationsChanged();
         }
     }
 
     private Frame getFrame() {
         return (Frame)target;
     }
+
 }

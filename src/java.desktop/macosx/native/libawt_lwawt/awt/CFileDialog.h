@@ -26,8 +26,13 @@
 #import <Cocoa/Cocoa.h>
 
 @interface CFileDialog : NSObject <NSOpenSavePanelDelegate> {
+    NSWindow* fOwner;
+
     // Should we query back to Java for a file filter?
     jboolean fHasFileFilter;
+
+    // Allowed file types
+    NSArray *fFileTypes;
 
     // sun.awt.CFileDialog
     jobject fFileDialog;
@@ -48,6 +53,9 @@
     // File dialog's mode
     jint fMode;
 
+    // File dialog's modality type
+    jint fModality;
+
     // Indicates whether the user can select multiple files
     BOOL fMultipleMode;
 
@@ -57,31 +65,41 @@
     // Can the dialog choose directories ?
     BOOL fChooseDirectories;
 
-    // Can the dialog choose directories ?
+    // Can the dialog choose files ?
     BOOL fChooseFiles;
+
+    // Can the dialog create directories ?
+    BOOL fCreateDirectories;
 
     // Contains the absolute paths of the selected files as URLs
     NSArray *fURLs;
+
+    // Condition to signal when dialog is closed
+    NSCondition *fCondition;
 }
 
 // Allocator
-- (id) initWithFilter:(jboolean)inHasFilter
+- (id) initWithOwner:(NSWindow*) owner
+               filter:(jboolean)inHasFilter
+            fileTypes:(NSArray *)inFileTypes
            fileDialog:(jobject)inDialog
                 title:(NSString *)inTitle
             directory:(NSString *)inPath
                  file:(NSString *)inFile
                  mode:(jint)inMode
+             modality:(jint)inModality
          multipleMode:(BOOL)inMultipleMode
        shouldNavigate:(BOOL)inNavigateApps
  canChooseDirectories:(BOOL)inChooseDirectories
        canChooseFiles:(BOOL)inChooseFiles
+ canCreateDirectories:(BOOL)inCreateDirectories
               withEnv:(JNIEnv*)env;
 
 // Invoked from the main thread
 - (void) safeSaveOrLoad;
 
-// Get dialog return value
-- (BOOL) userClickedOK;
+// Wait for completion and get dialog return value
+- (NSModalResponse) wait;
 
 // Returns the absolute paths of the selected files as URLs
 - (NSArray *) URLs;

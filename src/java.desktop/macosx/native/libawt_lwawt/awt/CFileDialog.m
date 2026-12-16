@@ -25,10 +25,12 @@
 
 #import <sys/stat.h>
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #import "ThreadUtilities.h"
 #import "JNIUtilities.h"
 #import "CFileDialog.h"
+#import "AWTWindow.h"
 #import "CMenuBar.h"
 #import "ApplicationDelegate.h"
 
@@ -37,20 +39,28 @@
 
 @implementation CFileDialog
 
-- (id)initWithFilter:(jboolean)inHasFilter
+- (id)initWithOwner:(NSWindow*)owner
+              filter:(jboolean)inHasFilter
+           fileTypes:(NSArray *)inFileTypes
           fileDialog:(jobject)inDialog
                title:(NSString *)inTitle
            directory:(NSString *)inPath
                 file:(NSString *)inFile
                 mode:(jint)inMode
+            modality:(jint)inModality
         multipleMode:(BOOL)inMultipleMode
       shouldNavigate:(BOOL)inNavigateApps
 canChooseDirectories:(BOOL)inChooseDirectories
       canChooseFiles:(BOOL)inChooseFiles
+canCreateDirectories:(BOOL)inCreateDirectories
              withEnv:(JNIEnv*)env;
 {
-  if (self = [super init]) {
+    if (self = [super init]) {
+        fOwner = owner;
+        [fOwner retain];
         fHasFileFilter = inHasFilter;
+        fFileTypes = inFileTypes;
+        [fFileTypes retain];
         fFileDialog = (*env)->NewGlobalRef(env, inDialog);
         fDirectory = inPath;
         [fDirectory retain];
@@ -59,11 +69,14 @@ canChooseDirectories:(BOOL)inChooseDirectories
         fTitle = inTitle;
         [fTitle retain];
         fMode = inMode;
+        fModality = inModality;
         fMultipleMode = inMultipleMode;
         fNavigateApps = inNavigateApps;
         fChooseDirectories = inChooseDirectories;
         fChooseFiles = inChooseFiles;
-        fPanelResult = NSCancelButton;
+        fCreateDirectories = inCreateDirectories;
+        fPanelResult = NSModalResponseContinue;
+        fCondition = [[NSCondition alloc] init];
         inModalLoop = NO;
     }
 
@@ -79,6 +92,9 @@ canChooseDirectories:(BOOL)inChooseDirectories
 }
 
 -(void) dealloc {
+    [fFileTypes release];
+    fFileTypes = nil;
+
     [fDirectory release];
     fDirectory = nil;
 
@@ -90,6 +106,12 @@ canChooseDirectories:(BOOL)inChooseDirectories
 
     [fURLs release];
     fURLs = nil;
+
+    [fOwner release];
+    fOwner = nil;
+
+    [fCondition release];
+    fCondition = nil;
 
     [super dealloc];
 }
@@ -120,6 +142,25 @@ canChooseDirectories:(BOOL)inChooseDirectories
     if (thePanel != nil) {
         [thePanel setTitle:fTitle];
 
+        if (fFileTypes != nil) {
+            if (@available(macOS 11, *)) {
+                int nTypes = (int)[fFileTypes count];
+                NSMutableArray *contentTypes = [NSMutableArray arrayWithCapacity:nTypes];
+                for (int i = 0; i < nTypes; ++i) {
+                    NSString *fileType = (NSString *)[fFileTypes objectAtIndex:i];
+                    UTType *contentType = [UTType typeWithFilenameExtension:fileType conformingToType:UTTypeData];
+                    if (contentType != nil) {
+                        [contentTypes addObject:contentType];
+                    } else if (fileType.length == 0) {
+                        [contentTypes addObject:UTTypeUnixExecutable];
+                    }
+                }
+                [thePanel setAllowedContentTypes:contentTypes];
+            } else {
+                [thePanel setAllowedFileTypes:fFileTypes];
+            }
+        }
+
         if (fNavigateApps) {
             [thePanel setTreatsFilePackagesAsDirectories:YES];
         }
@@ -129,7 +170,7 @@ canChooseDirectories:(BOOL)inChooseDirectories
             [openPanel setAllowsMultipleSelection:fMultipleMode];
             [openPanel setCanChooseFiles:fChooseFiles];
             [openPanel setCanChooseDirectories:fChooseDirectories];
-            [openPanel setCanCreateDirectories:YES];
+            [openPanel setCanCreateDirectories:fCreateDirectories];
         }
 
         [thePanel setDelegate:self];
@@ -154,29 +195,79 @@ canChooseDirectories:(BOOL)inChooseDirectories
             [editMenuItem release];
         }
 
-        fPanelResult = [thePanel runModalForDirectory:fDirectory file:fFile];
-        inModalLoop = NO;
-        [thePanel setDelegate:nil];
-        CMenuBar *menuBar = [[ApplicationDelegate sharedDelegate] defaultMenuBar];
-        [CMenuBar activate:menuBar modallyDisabled:NO];
-
-        if (editMenuItem != nil) {
-            [menu removeItem:editMenuItem];
+        if (fDirectory != nil) {
+            [thePanel setDirectoryURL:[NSURL fileURLWithPath:[fDirectory stringByExpandingTildeInPath]]];
+        }
+        if (fFile != nil) {
+            [thePanel setNameFieldStringValue:fFile];
         }
 
-        if ([self userClickedOK]) {
-            if (fMode == java_awt_FileDialog_LOAD) {
-                NSOpenPanel *openPanel = (NSOpenPanel *)thePanel;
-                fURLs = [openPanel URLs];
-            } else {
-                fURLs = [NSArray arrayWithObject:[thePanel URL]];
+        AWTWindow *awtWindow = nil;
+        CMenuBar *menuBar = nil;
+        if (fOwner != nil) {
+            // Finds appropriate menubar in our hierarchy,
+            awtWindow = (AWTWindow *)fOwner.delegate;
+            while (awtWindow.ownerWindow != nil) {
+                awtWindow = awtWindow.ownerWindow;
             }
-            [fURLs retain];
-        }
-    }
 
-    (*env)->SetLongField(env, fFileDialog, jc_windowID, ptr_to_jlong(0L));
-    [self disposer];
+            BOOL isDisabled = NO;
+            if ([awtWindow.nsWindow isVisible]){
+                menuBar = awtWindow.javaMenuBar;
+                isDisabled = !awtWindow.isEnabled;
+            }
+
+            if (menuBar != nil) {
+                [CMenuBar activate:menuBar modallyDisabled:isDisabled];
+            }
+
+            if (@available(macOS 10.14, *)) {
+                [thePanel setAppearance:fOwner.appearance];
+            }
+        }
+
+        void (^completionHandler)(NSModalResponse) = ^(NSModalResponse result) {
+            [ThreadUtilities performOnMainThreadWaiting:YES block:^(){
+                if (menuBar != nil) {
+                    [CMenuBar activate:menuBar modallyDisabled:NO];
+                }
+
+                if (editMenuItem != nil) {
+                    [menu removeItem:editMenuItem];
+                }
+
+                if (result == NSModalResponseOK) {
+                    if (fMode == java_awt_FileDialog_LOAD) {
+                        NSOpenPanel *openPanel = (NSOpenPanel *)thePanel;
+                        fURLs = [openPanel URLs];
+                    } else {
+                        fURLs = [NSArray arrayWithObject:[thePanel URL]];
+                    }
+                    [fURLs retain];
+                }
+
+                [thePanel setDelegate:nil];
+                [self disposer];
+
+                [fCondition lock];
+                fPanelResult = result;
+                inModalLoop = NO;
+                [fCondition signal];
+                [fCondition unlock];
+            }];
+        };
+
+        if (fModality == 0) {
+            [thePanel beginWithCompletionHandler:completionHandler];
+        } else if (fModality == 1) {
+            [thePanel beginSheetModalForWindow:awtWindow.nsWindow completionHandler:completionHandler];
+        } else {
+            completionHandler([thePanel runModal]);
+        }
+
+    } else {
+        (*env)->SetLongField(env, fFileDialog, jc_windowID, ptr_to_jlong(0L));[self disposer];
+    }
 }
 
 - (NSMenuItem *) createEditMenu {
@@ -240,8 +331,13 @@ canChooseDirectories:(BOOL)inChooseDirectories
     return shouldEnableFile;
 }
 
-- (BOOL) userClickedOK {
-    return fPanelResult == NSOKButton;
+- (NSModalResponse) wait {
+    [fCondition lock];
+    while (fPanelResult == NSModalResponseContinue) {
+        [fCondition wait];
+    }
+    [fCondition unlock];
+    return fPanelResult;
 }
 
 - (NSArray *)URLs {
@@ -282,14 +378,12 @@ JNIEXPORT void JNICALL Java_sun_lwawt_macosx_CFileDialog_nativeDispose(JNIEnv *e
 /*
  * Class:     sun_lwawt_macosx_CFileDialog
  * Method:    nativeRunFileDialog
- * Signature: (Ljava/lang/String;ILjava/io/FilenameFilter;
- *             Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;
  */
 JNIEXPORT jobjectArray JNICALL
 Java_sun_lwawt_macosx_CFileDialog_nativeRunFileDialog
-(JNIEnv *env, jobject peer, jstring title, jint mode, jboolean multipleMode,
- jboolean navigateApps, jboolean chooseDirectories, jboolean chooseFiles,
- jboolean hasFilter, jstring directory, jstring file)
+(JNIEnv *env, jobject peer, jlong ownerPtr, jstring title, jint mode, jint modality, jboolean multipleMode,
+ jboolean navigateApps, jboolean chooseDirectories, jboolean chooseFiles, jboolean createDirectories,
+ jboolean hasFilter, jobjectArray allowedFileTypes, jstring directory, jstring file)
 {
     jobjectArray returnValue = NULL;
 
@@ -299,16 +393,33 @@ JNI_COCOA_ENTER(env);
         dialogTitle = @" ";
     }
 
-    CFileDialog *dialogDelegate = [[CFileDialog alloc] initWithFilter:hasFilter
+    NSMutableArray *fileTypes = nil;
+    if (allowedFileTypes != nil) {
+        int nTypes = (*env)->GetArrayLength(env, allowedFileTypes);
+        if (nTypes > 0) {
+            fileTypes = [NSMutableArray arrayWithCapacity:nTypes];
+            for (int i = 0; i < nTypes; i++) {
+                jstring fileType = (jstring)(*env)->GetObjectArrayElement(env, allowedFileTypes, i);
+                [fileTypes addObject:JavaStringToNSString(env, fileType)];
+                (*env)->DeleteLocalRef(env, fileType);
+            }
+        }
+    }
+
+    CFileDialog *dialogDelegate = [[CFileDialog alloc] initWithOwner:(NSWindow *)jlong_to_ptr(ownerPtr)
+                                                               filter:hasFilter
+                                                            fileTypes:fileTypes
                                                            fileDialog:peer
                                                                 title:dialogTitle
                                                             directory:JavaStringToNSString(env, directory)
                                                                  file:JavaStringToNSString(env, file)
                                                                  mode:mode
+                                                             modality:modality
                                                          multipleMode:multipleMode
                                                        shouldNavigate:navigateApps
                                                  canChooseDirectories:chooseDirectories
                                                        canChooseFiles:chooseFiles
+                                                 canCreateDirectories:createDirectories
                                                               withEnv:env];
 
     DECLARE_CLASS_RETURN(jc_CFileDialog, "sun/lwawt/macosx/CFileDialog", NULL);
@@ -321,7 +432,7 @@ JNI_COCOA_ENTER(env);
                          withObject:nil
                       waitUntilDone:YES];
 
-    if ([dialogDelegate userClickedOK]) {
+    if ([dialogDelegate wait] == NSModalResponseOK) {
         NSArray *urls = [dialogDelegate URLs];
         jsize count = [urls count];
 

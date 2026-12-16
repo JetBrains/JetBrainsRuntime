@@ -22,10 +22,20 @@
 // questions.
 
 #include <assert.h>
+#include <math.h>
 #include "VKUtil.h"
 
-Color VKUtil_DecodeJavaColor(uint32_t color) {
-    assert(sizeof(Color) == sizeof(float) * 4);
+static RGBA VKUtil_ConvertAlphaType(RGBA rgba, AlphaType newAlphaType) {
+    float mul = rgba.a;
+    if (newAlphaType == ALPHA_TYPE_STRAIGHT && mul != 0.0f) mul = 1.0f / mul;
+    rgba.r *= mul;
+    rgba.g *= mul;
+    rgba.b *= mul;
+    return rgba;
+}
+
+Color VKUtil_DecodeJavaColor(uint32_t color, AlphaType alphaType) {
+    assert(sizeof(RGBA) == sizeof(float) * 4);
     // Just map [0, 255] integer colors onto [0, 1] floating-point range, it remains in sRGB color space.
     // sRGB gamma correction remains unsupported.
     static const float NormTable256[256] = {
@@ -34,17 +44,25 @@ Color VKUtil_DecodeJavaColor(uint32_t color) {
 #define NORM64(N) NORM8(N),NORM8(N+8),NORM8(N+16),NORM8(N+24),NORM8(N+32),NORM8(N+40),NORM8(N+48),NORM8(N+56)
             NORM64(0),NORM64(64),NORM64(128),NORM64(192)
     };
-    Color srgb = {
-            .r = NormTable256[(color >> 16) & 0xFF],
-            .g = NormTable256[(color >>  8) & 0xFF],
-            .b = NormTable256[ color        & 0xFF],
-            .a = NormTable256[(color >> 24) & 0xFF]
+    // Decode color in its original type.
+    static const RGBA NAN_RGBA = {.r = NAN, .g = NAN, .b = NAN, .a = NAN};
+    Color result = {{ NAN_RGBA, NAN_RGBA }};
+    result.values[alphaType] = (RGBA) {
+        .r = NormTable256[(color >> 16) & 0xFF],
+        .g = NormTable256[(color >>  8) & 0xFF],
+        .b = NormTable256[ color        & 0xFF],
+        .a = NormTable256[(color >> 24) & 0xFF]
     };
-    // Convert to pre-multiplied alpha.
-    srgb.r *= srgb.a;
-    srgb.g *= srgb.a;
-    srgb.b *= srgb.a;
-    return srgb;
+    return result;
+}
+
+RGBA VKUtil_GetRGBA(Color color, AlphaType alphaType) {
+    if (isnan(color.values[alphaType].a)) {
+        AlphaType otherAlphaType = alphaType ^ 1;
+        assert(!isnan(color.values[otherAlphaType].a));
+        color.values[alphaType] = VKUtil_ConvertAlphaType(color.values[otherAlphaType], alphaType);
+    }
+    return color.values[alphaType];
 }
 
 uint32_t VKUtil_Log2(uint64_t i) {
@@ -55,14 +73,14 @@ uint32_t VKUtil_Log2(uint64_t i) {
             LT(4), LT(5), LT(5), LT(6), LT(6), LT(6), LT(6),
             LT(7), LT(7), LT(7), LT(7), LT(7), LT(7), LT(7), LT(7) };
     register uint32_t t;
-    if      (t = i >> 56) return 56 + LogTable256[t];
-    else if (t = i >> 48) return 48 + LogTable256[t];
-    else if (t = i >> 40) return 40 + LogTable256[t];
-    else if (t = i >> 32) return 32 + LogTable256[t];
-    else if (t = i >> 24) return 24 + LogTable256[t];
-    else if (t = i >> 16) return 16 + LogTable256[t];
-    else if (t = i >>  8) return  8 + LogTable256[t];
-    else return LogTable256[i & 0xFF];
+    if ((t = i >> 56)) return 56 + LogTable256[t];
+    if ((t = i >> 48)) return 48 + LogTable256[t];
+    if ((t = i >> 40)) return 40 + LogTable256[t];
+    if ((t = i >> 32)) return 32 + LogTable256[t];
+    if ((t = i >> 24)) return 24 + LogTable256[t];
+    if ((t = i >> 16)) return 16 + LogTable256[t];
+    if ((t = i >>  8)) return  8 + LogTable256[t];
+    return LogTable256[i & 0xFF];
 }
 
 FormatGroup VKUtil_GetFormatGroup(VkFormat format) {
@@ -273,7 +291,7 @@ FormatGroup VKUtil_GetFormatGroup(VkFormat format) {
 #undef GROUP
 }
 
-void VKUtil_LogResultError(const char* string, VkResult result) {
+JNIEXPORT void VKUtil_LogResultError(const char* string, VkResult result) {
     const char* r;
     switch (result) {
 #define RESULT(T) case T: r = #T; break
@@ -336,4 +354,37 @@ void VKUtil_ConcatenateTransform(VKTransform* dst, const VKTransform* src) {
   dst->m10 = d10 * s00 + d11 * s10;
   dst->m11 = d10 * s01 + d11 * s11;
   dst->m12 = d10 * s02 + d11 * s12 + d12;
+}
+
+/**
+ * Make a transform that maps the rectangle `from` to the rectangle `to` and return VK_TRUE.
+ * If `from` is a degenerate rectangle, return VK_FALSE instead without modifying `out`.
+ */
+VkBool32 VKUtil_MakeRectToRectTransform(float fromX1, float fromY1, float fromX2, float fromY2,
+                                        float toX1, float toY1, float toX2, float toY2,
+                                        VKTransform* out) {
+    if (fromX1 == fromX2 || fromY1 == fromY2) {
+        return VK_FALSE;
+    }
+    float scaleX = (toX2 - toX1) / (fromX2 - fromX1);
+    float scaleY = (toY2 - toY1) / (fromY2 - fromY1);
+    *out = (VKTransform) {
+        .m00 = scaleX, .m01 = 0.0f, .m02 = toX1 - fromX1 * scaleX,
+        .m10 = 0.0f, .m11 = scaleY, .m12 = toY1 - fromY1 * scaleY
+    };
+    return VK_TRUE;
+}
+
+/**
+ * Invert the transform and return VK_TRUE.
+ * If the transform is degenerate (rank <= 1), return VK_FALSE instead without modifying `t`.
+ */
+VkBool32 VKUtil_InvertTransform(VKTransform *t) {
+    float det = t->m00 * t->m11 - t->m01 * t->m10;
+    if (det == 0.0f) return VK_FALSE;
+    *t = (VKTransform) {
+        .m00 = t->m11 / det, .m01 = -t->m01 / det, .m02 = (t->m01 * t->m12 - t->m11 * t->m02) / det,
+        .m10 = -t->m10 / det, .m11 = t->m00 / det, .m12 = (t->m10 * t->m02 - t->m00 * t->m12) / det
+    };
+    return VK_TRUE;
 }

@@ -1,4 +1,4 @@
-// Copyright 2023 JetBrains s.r.o.
+// Copyright 2023-2025 JetBrains s.r.o.
 // DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
 //
 // This code is free software; you can redistribute it and/or modify it
@@ -32,6 +32,7 @@
 bool wlInitKeyboard(JNIEnv* env);
 
 struct WLKeyEvent {
+    long serial;
     long timestamp;
     int id;
     int keyCode;
@@ -39,12 +40,15 @@ struct WLKeyEvent {
     int rawCode;
     int extendedKeyCode;
     uint16_t keyChar;
+    int modifiers;
 };
 
+void wlHandleKeyboardLeave(void);
 void wlSetKeymap(const char* serializedKeymap);
-void wlSetKeyState(long timestamp, uint32_t keycode, bool isPressed);
+void wlSetKeyState(long serial, long timestamp, uint32_t keycode, bool isPressed);
 void wlSetRepeatInfo(int charsPerSecond, int delayMillis);
 void wlSetModifiers(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);
 void wlPostKeyEvent(const struct WLKeyEvent* event);
+int wlConvertJavaCodeToKeysym(jint javaKeyCode);
 
 #endif

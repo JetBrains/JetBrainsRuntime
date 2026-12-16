@@ -19,12 +19,25 @@ set -x
 #               By default JDK_BUILD_NUMBER is set zero
 #   JCEF_PATH - specifies the path to the directory with JCEF binaries.
 #               By default JCEF binaries should be located in ./jcef_win_x64
+#   WITH_SKIA - when set (to any value), builds the Skia rendering backend against the pinned prebuilt
+#               (see below); unset by default
+#   SKIA_PREBUILT_ROOT - where fetch_skia.sh keeps the unpacked prebuilt; by default build/deps/skia
 
 source jb/project/tools/common/scripts/common.sh
 
 WORK_DIR=$(pwd)
 JCEF_PATH=${JCEF_PATH:=$WORK_DIR/jcef_win_x64}
 NVDA_PATH=${NVDA_PATH:=$WORK_DIR/nvda_controllerClient}
+
+# WITH_SKIA=1 builds the Skia Graphite backend (libawt_skia, -Dsun.java2d.skia=true)
+# against the pinned prebuilt, fetched and verified by fetch_skia.sh into
+# SKIA_PREBUILT_ROOT (the script's default is build/deps/skia, git-ignored; cache it on build agents).
+WITH_SKIA_CONF=""
+if [ -n "${WITH_SKIA:-}" ]; then
+  SKIA_DIR=$(bash jb/project/tools/common/scripts/fetch_skia.sh -q -t windows -a x64 \
+               ${SKIA_PREBUILT_ROOT:+-o "$SKIA_PREBUILT_ROOT"}) || do_exit $?
+  WITH_SKIA_CONF="--with-skia=$SKIA_DIR"
+fi
 
 function do_configure {
   sh ./configure \
@@ -44,6 +57,7 @@ function do_configure {
     $STATIC_CONF_ARGS \
     $REPRODUCIBLE_BUILD_OPTS \
     $WITH_EXTERNAL_SYMBOLS_IN_BUNDLES \
+    $WITH_SKIA_CONF \
     || do_exit $?
 }
 
@@ -101,13 +115,15 @@ esac
 if [ -z "${INC_BUILD:-}" ]; then
   do_configure || do_exit $?
   if [ $do_maketest -eq 1 ]; then
-    make LOG=info CONF=$RELEASE_NAME clean images test-image jbr-api JBR_API_JBR_VERSION=TEST || do_exit $?
+    make LOG=info CONF=$RELEASE_NAME clean || do_exit $?
+    make LOG=info CONF=$RELEASE_NAME images test-image JBR_API_JBR_VERSION=TEST || do_exit $?
   else
-    make LOG=info CONF=$RELEASE_NAME clean images || do_exit $?
+    make LOG=info CONF=$RELEASE_NAME clean || do_exit $?
+    make LOG=info CONF=$RELEASE_NAME images || do_exit $?
   fi
 else
   if [ $do_maketest -eq 1 ]; then
-    make LOG=info CONF=$RELEASE_NAME images test-image jbr-api JBR_API_JBR_VERSION=TEST || do_exit $?
+    make LOG=info CONF=$RELEASE_NAME images test-image JBR_API_JBR_VERSION=TEST || do_exit $?
   else
     make LOG=info CONF=$RELEASE_NAME images || do_exit $?
   fi

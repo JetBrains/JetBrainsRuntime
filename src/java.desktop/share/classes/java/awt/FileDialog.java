@@ -33,6 +33,7 @@ import java.io.ObjectInputStream;
 import java.io.Serial;
 import java.lang.annotation.Native;
 
+import com.jetbrains.desktop.JBRFileDialog;
 import sun.awt.AWTAccessor;
 
 /**
@@ -657,4 +658,37 @@ public class FileDialog extends Dialog {
     boolean postsOldMouseEvents() {
         return false;
     }
+
+    /**
+     * Called using reflection; sets localization strings used when common
+     * file dialogs are enabled on Windows.
+     */
+    @Deprecated(forRemoval = true)
+    private void setLocalizationStrings(String openButtonText, String selectFolderButtonText) {
+        jbrDialog.openButtonText = openButtonText;
+        jbrDialog.selectFolderButtonText = selectFolderButtonText;
+    }
+
+    @Deprecated(forRemoval = true)
+    private void setFolderPickerMode(boolean folderPickerMode) {
+        int hints = jbrDialog.getHints();
+        if (folderPickerMode) {
+            hints |= JBRFileDialog.SELECT_DIRECTORIES_HINT;
+        } else {
+            hints &= ~JBRFileDialog.SELECT_DIRECTORIES_HINT;
+        }
+    }
+
+    @Deprecated(forRemoval = true)
+    private void setFileExclusivePickerMode(boolean fileExclusivePickerMode) {
+        int hints = jbrDialog.getHints();
+        if (fileExclusivePickerMode) {
+            hints |= JBRFileDialog.SELECT_FILES_HINT;
+        } else {
+            hints &= ~JBRFileDialog.SELECT_FILES_HINT;
+            jbrDialog.setHints(hints);
+        }
+    }
+
+    private final JBRFileDialog jbrDialog = new JBRFileDialog();
 }

@@ -28,8 +28,10 @@
 #include <string.h>
 #include "VKUtil.h"
 #include "VKAllocator.h"
-#include "VKBase.h"
 #include "VKBuffer.h"
+#include "VKDevice.h"
+
+#define VK_BUFFER_HOST_COHERENT_MEMORY
 
 static VKMemory VKBuffer_DestroyBuffersOnFailure(VKDevice* device, VKMemory page, uint32_t bufferCount, VKBuffer* buffers) {
     assert(device != NULL && device->allocator != NULL);
@@ -62,7 +64,7 @@ VKMemory VKBuffer_CreateBuffers(VKDevice* device, VkBufferUsageFlags usageFlags,
     // Check memory requirements. We aim to create maxBufferCount buffers,
     // but due to implementation-specific alignment requirements this number can be lower (unlikely though).
     VKMemoryRequirements requirements = VKAllocator_BufferRequirements(alloc, buffers[0].handle);
-    VKAllocator_PadToAlignment(&requirements); // Align for array-like allocation.
+    VKAllocator_PadToAlignment(alloc, &requirements); // Align for array-like allocation.
     VkDeviceSize realBufferSize = requirements.requirements.memoryRequirements.size;
     if (pageSize == 0) pageSize = (*bufferCount) * realBufferSize;
     uint32_t realBufferCount = pageSize / realBufferSize;
@@ -133,7 +135,7 @@ VkDescriptorPool VKBuffer_CreateTexelBuffers(VKDevice* device, VkFormat format,
     VK_IF_ERROR(device->vkCreateDescriptorPool(device->handle, &descriptorPoolCreateInfo, NULL, &pool)) return VK_NULL_HANDLE;
 
     // Allocate descriptor sets.
-    VkDescriptorSetLayout layouts[bufferCount];
+    DECL_ARRAY(VkDescriptorSetLayout, layouts, bufferCount);
     for (uint32_t i = 0; i < bufferCount; i++) layouts[i] = descriptorSetLayout;
     VkDescriptorSetAllocateInfo allocateInfo = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -141,7 +143,7 @@ VkDescriptorPool VKBuffer_CreateTexelBuffers(VKDevice* device, VkFormat format,
             .descriptorSetCount = bufferCount,
             .pSetLayouts = layouts
     };
-    VkDescriptorSet descriptorSets[bufferCount];
+    DECL_ARRAY(VkDescriptorSet, descriptorSets, bufferCount);
     VK_IF_ERROR(device->vkAllocateDescriptorSets(device->handle, &allocateInfo, descriptorSets)) {
         return VKBuffer_DestroyTexelBuffersOnFailure(device, pool, 0, texelBuffers);
     }
@@ -153,7 +155,7 @@ VkDescriptorPool VKBuffer_CreateTexelBuffers(VKDevice* device, VkFormat format,
             .offset = 0,
             .range = VK_WHOLE_SIZE
     };
-    VkWriteDescriptorSet writeDescriptorSets[bufferCount];
+    DECL_ARRAY(VkWriteDescriptorSet, writeDescriptorSets, bufferCount);
     for (uint32_t i = 0; i < bufferCount; i++) {
         texelBuffers[i] = (VKTexelBuffer) {
             .buffer = buffers[i],
@@ -223,36 +225,71 @@ VKBuffer* VKBuffer_Create(VKDevice* device, VkDeviceSize size,
     return buffer;
 }
 
-VKBuffer* VKBuffer_CreateFromData(VKDevice* device, void* vertices, VkDeviceSize bufferSize)
+void VKBuffer_Dispose(VKDevice* device, void* data) {
+    VKBuffer* buffer = data;
+    VKBuffer_Destroy(device, buffer);
+}
+
+// TODO This is an internal API and should not be used from VKBuffer!
+void VKRenderer_RecordBarriers(VKRenderer* renderer,
+                               VkBufferMemoryBarrier* bufferBarriers, VKBarrierBatch* bufferBatch,
+                               VkImageMemoryBarrier* imageBarriers, VKBarrierBatch* imageBatch);
+
+VKBuffer *VKBuffer_CreateFromRaster(VKDevice *device,
+                                        VKBuffer_RasterInfo info,
+                                        VkPipelineStageFlags stage,
+                                        VkAccessFlags access)
 {
-    VKBuffer* buffer = VKBuffer_Create(device, bufferSize,
-                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    size_t dataSize = info.w * info.h * info.pixelStride;
+    VKBuffer *buffer = VKBuffer_Create(device, dataSize,
+                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+#ifdef VK_BUFFER_HOST_COHERENT_MEMORY
+                                       | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+#endif
+                                       );
 
     void* data;
     VK_IF_ERROR(device->vkMapMemory(device->handle, buffer->range.memory, 0, VK_WHOLE_SIZE, 0, &data)) {
         VKBuffer_Destroy(device, buffer);
         return NULL;
     }
-    memcpy(data, vertices, bufferSize);
 
-    VkMappedMemoryRange memoryRange = {
-            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-            .pNext = NULL,
-            .memory = buffer->range.memory,
-            .offset = 0,
-            .size = VK_WHOLE_SIZE
-    };
+    char* raster = (char*)info.data + info.y1 * info.scanStride + info.x1 * info.pixelStride;;
 
-
-    VK_IF_ERROR(device->vkFlushMappedMemoryRanges(device->handle, 1, &memoryRange)) {
-        VKBuffer_Destroy(device, buffer);
-        return NULL;
+    // copy src pixels inside src bounds to buff
+    for (size_t row = 0; row < info.h; row++) {
+        memcpy((char*)data + (row * info.w * info.pixelStride), raster, info.w * info.pixelStride);
+        raster += (uint32_t) info.scanStride;
     }
-    device->vkUnmapMemory(device->handle, buffer->range.memory);
 
+#ifndef VK_BUFFER_HOST_COHERENT_MEMORY
+    device->vkFlushMappedMemoryRanges(device->handle, 1, &buffer->range);
+#endif
+
+    device->vkUnmapMemory(device->handle, buffer->range.memory);
+    {
+        VkBufferMemoryBarrier barrier;
+        VKBarrierBatch barrierBatch = { 0 };
+        VKBuffer_AddBarrier(&barrier, &barrierBatch, buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, stage, access);
+        VKRenderer_RecordBarriers(device->renderer, &barrier, &barrierBatch, NULL, NULL);
+    }
     return buffer;
+}
+
+
+VKBuffer* VKBuffer_CreateFromData(VKDevice* device, void* data, VkDeviceSize dataSize,
+                                  VkPipelineStageFlags stage, VkAccessFlags access) {
+    return VKBuffer_CreateFromRaster(device, (VKBuffer_RasterInfo) {
+        .data = data,
+        .w = dataSize,
+        .h = 1,
+        .scanStride = dataSize,
+        .pixelStride = 1
+    }, stage, access);
 }
 
 void VKBuffer_Destroy(VKDevice* device, VKBuffer* buffer) {
@@ -265,4 +302,23 @@ void VKBuffer_Destroy(VKDevice* device, VKBuffer* buffer) {
         }
         free(buffer);
     }
+}
+
+void VKBuffer_AddBarrier(VkBufferMemoryBarrier* barriers, VKBarrierBatch* batch, VKBuffer* buffer,
+                         VkPipelineStageFlags srcStage, VkAccessFlags srcAccess,
+                         VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) {
+    assert(barriers != NULL && batch != NULL && buffer != NULL);
+    barriers[batch->barrierCount] = (VkBufferMemoryBarrier) {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = srcAccess,
+        .dstAccessMask = dstAccess,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = buffer->handle,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    batch->barrierCount++;
+    batch->srcStages |= srcStage;
+    batch->dstStages |= dstStage;
 }
