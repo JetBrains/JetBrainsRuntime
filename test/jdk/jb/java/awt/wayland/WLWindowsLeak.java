@@ -28,7 +28,7 @@
  * @summary Tests that nothing prevents windows from being removed from the global list
  *          after they have been disposed
  * @library /javax/swing/regtesthelpers
- * @modules java.desktop/sun.awt
+ * @modules java.desktop/java.awt:open
  *          java.desktop/sun.java2d
  * @build Util
  * @run main/othervm -Xms32M -Xmx32M WLWindowsLeak
@@ -41,12 +41,12 @@ import java.awt.Window;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Vector;
 
 import com.sun.management.HotSpotDiagnosticMXBean;
-import sun.awt.AppContext;
 import sun.java2d.Disposer;
 
 public class WLWindowsLeak {
@@ -63,8 +63,7 @@ public class WLWindowsLeak {
             Util.generateOOME();
         }
 
-        Vector<WeakReference<Window>> windowList =
-                (Vector<WeakReference<Window>>) AppContext.getAppContext().get(Window.class);
+        List<WeakReference<Window>> windowList = getWindowList();
 
         // Note: focusedWindow and activeWindow of class java.awt.KeyboardFocusManager
         // may still retain references to the last window shown. This makes the test flaky and
@@ -77,6 +76,16 @@ public class WLWindowsLeak {
         }
 
         System.out.println("Test PASSED");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<WeakReference<Window>> getWindowList() throws ReflectiveOperationException {
+        Field field = Window.class.getDeclaredField("windowList");
+        field.setAccessible(true);
+        Vector<WeakReference<Window>> windowList = (Vector<WeakReference<Window>>) field.get(null);
+        synchronized (Window.class) {
+            return new ArrayList<>(windowList);
+        }
     }
 
     private static void dumpHeap(String filePath) {
