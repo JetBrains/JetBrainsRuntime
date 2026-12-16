@@ -63,7 +63,9 @@ abstract class WLPointerEventDefaultDispatcherBase {
                 xAxisVector,
                 xAxisSteps120Value,
                 yAxisVector,
-                yAxisSteps120Value
+                yAxisSteps120Value,
+                // kinetic scrolling is only started by touchpad scrolling
+                true
             );
         }
 
@@ -140,7 +142,8 @@ abstract class WLPointerEventDefaultDispatcherBase {
         int     awtScrollType,
         int     awtScrollAmount,
         int     awtWheelRotation,
-        double  awtPreciseWheelRotation
+        double  awtPreciseWheelRotation,
+        boolean awtCausedByTouchEvent
     );
 
     protected void notifyRawPointerAxisEvent(
@@ -155,7 +158,8 @@ abstract class WLPointerEventDefaultDispatcherBase {
         final double xAxisVector,
         final int    xAxisSteps120Value,
         final double yAxisVector,
-        final int    yAxisSteps120Value
+        final int    yAxisSteps120Value,
+        final boolean isTouchpadScrolling
     ) {
         // Current implementation is not thread-safe
         assert EventQueue.isDispatchThread() : "Method must only be invoked on EDT";
@@ -178,6 +182,7 @@ abstract class WLPointerEventDefaultDispatcherBase {
         final double  xAxisMWEPreciseRotations;
         final int     xAxisMWERoundRotations;
         final int     xAxisMWEScrollAmount;
+        final boolean xAxisMWECausedByTouchEvent = isTouchpadScrolling && xAxisSteps120Value == 0;
 
         // wl_pointer::axis_discrete/axis_value120 are preferred over wl_pointer::axis because
         //   they're closer to MouseWheelEvent by their nature.
@@ -204,6 +209,7 @@ abstract class WLPointerEventDefaultDispatcherBase {
         final double  yAxisMWEPreciseRotations;
         final int     yAxisMWERoundRotations;
         final int     yAxisMWEScrollAmount;
+        final boolean yAxisMWECausedByTouchEvent = isTouchpadScrolling && yAxisSteps120Value == 0;
 
         if (yAxisSteps120Value != 0) {
             yAxisDirectionSign       = Integer.signum(yAxisSteps120Value);
@@ -258,17 +264,20 @@ abstract class WLPointerEventDefaultDispatcherBase {
         final int    horizontalMWEScrollAmount;
         final double horizontalMWEPreciseRotations;
         final int    horizontalMWERoundRotations;
+        final boolean horizontalMWECausedByTouchEvent;
 
         // These values decide whether a vertical scrolling MouseWheelEvent will be created and posted
         final int    verticalMWEScrollAmount;
         final double verticalMWEPreciseRotations;
         final int    verticalMWERoundRotations;
+        final boolean verticalMWECausedByTouchEvent;
 
         if (isShiftPressed) {
             // Pressing Shift makes only a horizontal scrolling MouseWheelEvent possible
             verticalMWEScrollAmount     = 0;
             verticalMWEPreciseRotations = 0;
             verticalMWERoundRotations   = 0;
+            verticalMWECausedByTouchEvent = false;
 
             // Now we're deciding values of which axis will be used to generate a horizontal MouseWheelEvent
 
@@ -292,10 +301,12 @@ abstract class WLPointerEventDefaultDispatcherBase {
                     horizontalMWEScrollAmount     = xAxisMWEScrollAmount;
                     horizontalMWEPreciseRotations = xAxisMWEPreciseRotations;
                     horizontalMWERoundRotations   = xAxisMWERoundRotations;
+                    horizontalMWECausedByTouchEvent = xAxisMWECausedByTouchEvent;
                 } else {
                     horizontalMWEScrollAmount     = yAxisMWEScrollAmount;
                     horizontalMWEPreciseRotations = yAxisMWEPreciseRotations;
                     horizontalMWERoundRotations   = yAxisMWERoundRotations;
+                    horizontalMWECausedByTouchEvent = yAxisMWECausedByTouchEvent;
                 }
             } else if (yAxisMWERoundRotations != 0 || yAxisMWEPreciseRotations != 0) {
                 // The scrolling directions contradict.
@@ -304,10 +315,12 @@ abstract class WLPointerEventDefaultDispatcherBase {
                 horizontalMWEScrollAmount     = yAxisMWEScrollAmount;
                 horizontalMWEPreciseRotations = yAxisMWEPreciseRotations;
                 horizontalMWERoundRotations   = yAxisMWERoundRotations;
+                horizontalMWECausedByTouchEvent = yAxisMWECausedByTouchEvent;
             } else {
                 horizontalMWEScrollAmount     = xAxisMWEScrollAmount;
                 horizontalMWEPreciseRotations = xAxisMWEPreciseRotations;
                 horizontalMWERoundRotations   = xAxisMWERoundRotations;
+                horizontalMWECausedByTouchEvent = xAxisMWECausedByTouchEvent;
             }
         } else {
             // Shift is not pressed, so both horizontal and vertical MouseWheelEvents are possible.
@@ -315,10 +328,12 @@ abstract class WLPointerEventDefaultDispatcherBase {
             horizontalMWEScrollAmount     = xAxisMWEScrollAmount;
             horizontalMWEPreciseRotations = xAxisMWEPreciseRotations;
             horizontalMWERoundRotations   = xAxisMWERoundRotations;
+            horizontalMWECausedByTouchEvent = xAxisMWECausedByTouchEvent;
 
             verticalMWEScrollAmount       = yAxisMWEScrollAmount;
             verticalMWEPreciseRotations   = yAxisMWEPreciseRotations;
             verticalMWERoundRotations     = yAxisMWERoundRotations;
+            verticalMWECausedByTouchEvent = yAxisMWECausedByTouchEvent;
         }
 
         if (verticalMWERoundRotations != 0 || verticalMWEPreciseRotations != 0) {
@@ -336,7 +351,8 @@ abstract class WLPointerEventDefaultDispatcherBase {
                 MouseWheelEvent.WHEEL_UNIT_SCROLL,
                 verticalMWEScrollAmount,
                 verticalMWERoundRotations,
-                verticalMWEPreciseRotations
+                verticalMWEPreciseRotations,
+                verticalMWECausedByTouchEvent
             );
         }
 
@@ -355,7 +371,8 @@ abstract class WLPointerEventDefaultDispatcherBase {
                 MouseWheelEvent.WHEEL_UNIT_SCROLL,
                 horizontalMWEScrollAmount,
                 horizontalMWERoundRotations,
-                horizontalMWEPreciseRotations
+                horizontalMWEPreciseRotations,
+                horizontalMWECausedByTouchEvent
             );
         }
     }
@@ -366,6 +383,8 @@ abstract class WLPointerEventDefaultDispatcherBase {
     protected final MouseWheelRoundRotationsAccumulator xAxisWheelRoundRotationsAccumulator = new MouseWheelRoundRotationsAccumulator();
     protected final MouseWheelRoundRotationsAccumulator yAxisWheelRoundRotationsAccumulator = new MouseWheelRoundRotationsAccumulator();
     protected final KineticScroller kineticScroller = WLToolkit.isKineticScrollingEnabled() ? new KineticScroller() : null;
+    // axis_source is not always sent in every frame, so keep the last one
+    private WLPointerEvent.AxisSourceType lastAxisSource = null;
 
 
     private void processPointerEnterEventIfAny(
@@ -504,6 +523,10 @@ abstract class WLPointerEventDefaultDispatcherBase {
 
         final int modifiers = newInputState.getModifiers();
 
+        if (e.hasAxisSourceEvent()) {
+            this.lastAxisSource = WLPointerEvent.AxisSourceType.recognizedOrNull(e.getAxisSource());
+        }
+
         if (e.hasAnyAxisLikeEvents()) {
             final double xAxisVector = e.xAxisHasVectorValue() ? e.getXAxisVectorValue() : 0;
             final int xAxisSteps120Value = e.xAxisHasSteps120Value() ? e.getXAxisSteps120Value() : 0;
@@ -522,7 +545,8 @@ abstract class WLPointerEventDefaultDispatcherBase {
                 xAxisVector,
                 xAxisSteps120Value,
                 yAxisVector,
-                yAxisSteps120Value
+                yAxisSteps120Value,
+                this.lastAxisSource == WLPointerEvent.AxisSourceType.FINGER
             );
         }
 
