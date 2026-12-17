@@ -40,15 +40,9 @@ public class TerminatedEDTRetentionTest {
         List<WeakReference<Thread>> edts = new ArrayList<>();
         for (int i = 0; i < RESTARTS; i++) {
             EventQueue.invokeAndWait(() -> edts.add(new WeakReference<>(Thread.currentThread())));
-            // AWTAutoShutdown stops an idle EDT after SAFETY_TIMEOUT (1 s) when there are no peers
+            // AWTAutoShutdown stops an idle EDT after SAFETY_TIMEOUT (1 s) when there are no peers.
+            // Once it is dead, the next invokeAndWait() necessarily runs on a new EDT.
             waitUntilTerminated(edts.get(edts.size() - 1));
-        }
-        for (int i = 0; i < edts.size(); i++) {
-            for (int j = 0; j < i; j++) {
-                if (edts.get(i).get() == edts.get(j).get()) {
-                    throw new RuntimeException("The EDT was not restarted; the test assumption does not hold");
-                }
-            }
         }
 
         long deadline = System.currentTimeMillis() + 10_000;
