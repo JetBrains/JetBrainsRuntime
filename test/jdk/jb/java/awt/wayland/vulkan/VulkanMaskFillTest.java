@@ -28,6 +28,9 @@ import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.concurrent.CountDownLatch;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 /*
  * @test
@@ -51,13 +54,60 @@ public class VulkanMaskFillTest {
                 Math.abs(c1.getBlue() - c2.getBlue()) <= tolerance;
     }
 
+    /** Strong reference: java.util.logging keeps loggers weakly, and the
+     * handler must survive until init is done.
+     */
+    private static final Logger VKENV_LOG = Logger.getLogger("sun.java2d.vulkan.VKEnv");
+    private static volatile Throwable vulkanInitFailure;
+    private static final Handler VKENV_HANDLER = new Handler() {
+        @Override
+        public void publish(LogRecord record) {
+            if (record.getThrown() != null) vulkanInitFailure = record.getThrown();
+        }
+        @Override
+        public void flush() {}
+        @Override
+        public void close() {}
+    };
+
+    static {
+        // WLToolkit initializes Vulkan on the first use of the GraphicsEnvironment,
+        // so the handler must be in place before main() touches AWT.
+        VKENV_LOG.addHandler(VKENV_HANDLER);
+    }
+
+    /**
+     * Returns {@code true} if Vulkan is enabled.
+     * Returns {@code false} if Vulkan was disabled because no supported
+     * (hardware) device was found, e.g. the system has only llvmpipe: VKEnv
+     * then throws VKInitializationException, logs it and disables Vulkan.
+     * This is the expected outcome on such systems. Any other reason for
+     * Vulkan being disabled fails the test.
+     */
+    private static boolean checkVulkanEnabled() {
+        try {
+            if (VKEnv.isVulkanEnabled()) return true;
+        } finally {
+            VKENV_LOG.removeHandler(VKENV_HANDLER);
+        }
+        Throwable failure = vulkanInitFailure;
+        if (failure != null
+                && failure.getClass().getName().equals("sun.java2d.vulkan.VKEnv$VKInitializationException")
+                && String.valueOf(failure.getMessage()).startsWith("No supported Vulkan devices found")) {
+            System.out.println("Vulkan is disabled because no supported device was found (expected, e.g. only llvmpipe): "
+                    + failure.getMessage());
+            return false;
+        }
+        throw new Error("Vulkan not enabled", failure);
+    }
+
     public static void main(String[] args) throws InterruptedException, AWTException {
         if (GraphicsEnvironment.getLocalGraphicsEnvironment().isHeadlessInstance()) {
             System.out.println("No WLToolkit, skipping test");
             return;
         }
-        if (!VKEnv.isVulkanEnabled()) {
-            throw new Error("Vulkan not enabled");
+        if (!checkVulkanEnabled()) {
+            return;
         }
 
         final Robot robot = new Robot();
