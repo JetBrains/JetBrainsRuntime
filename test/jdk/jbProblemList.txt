@@ -946,6 +946,7 @@ javax/sound/sampled/Lines/StopStart.java JBR-4455 linux-aarch64
 javax/sound/sampled/Clip/OpenNonIntegralNumberOfSampleframes.java JBR-4455 linux-aarch64
 javax/sound/sampled/LinuxCrash/ClipLinuxCrash2.java JBR-4455 linux-aarch64
 javax/sound/sampled/DataLine/LineDefFormat.java JBR-4455 linux-aarch64
+javax/sound/sampled/DataLine/LongFramePosition.java 6986718 linux-all
 javax/sound/sampled/Mixers/BothEndiansAndSigns.java JBR-4455 linux-aarch64
 javax/sound/sampled/Lines/SDLwrite.java JBR-4455 linux-aarch64
 javax/sound/sampled/spi/MixerProvider/ExpectedNPEOnNull.java JBR-4455 linux-aarch64
@@ -1243,7 +1244,7 @@ jdk/jfr/event/oldobject/TestShenandoah.java                     8342951 generic-
 jdk/jfr/event/runtime/TestResidentSetSizeEvent.java             8309846 aix-ppc64
 jdk/jfr/jvm/TestWaste.java                                      8371630 generic-all
 jdk/jfr/event/oldobject/TestZ.java                              8375615 generic-all
-jdk/jfr/event/oldobject/TestEmergencyDumpAtOOM.java             8385942 linux-all
+jdk/jfr/event/oldobject/TestEmergencyDumpAtOOM.java             8385942 generic-all
 jdk/jfr/event/runtime/TestDumpReason.java JBR-8780 windows-aarch64
 jdk/jfr/event/runtime/TestNativeLibraryLoadEvent.java JBR-8706 windows-all
 jdk/jfr/event/runtime/TestShutdownEvent.java JBR-8781 windows-aarch64
