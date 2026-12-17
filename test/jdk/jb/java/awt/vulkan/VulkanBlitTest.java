@@ -26,6 +26,7 @@ import sun.java2d.vulkan.VKGPU;
 import sun.java2d.vulkan.VKGraphicsConfig;
 
 import javax.imageio.ImageIO;
+import java.awt.*;
 import java.awt.geom.Area;
 import java.awt.image.BufferedImage;
 import java.awt.image.VolatileImage;
