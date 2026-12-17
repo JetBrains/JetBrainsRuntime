@@ -71,12 +71,16 @@ public class LightweightZOrderScanTest {
             frame.add(container);
             frame.addNotify(); // creates the peers; the frame is never shown
 
+            // The lowest index is the top of the z-order, and the scan for the native peer above
+            // walks from the index above the component down to 0. So the probe must stay at the
+            // highest index (the bottom) for the scan to visit every sibling; at index 0 there is
+            // nothing above it and the checks below would pass even without the fix.
             Component probe = new Component() {};
-            check("add() at the top of the z-order", () -> container.add(probe));
+            check("add() at the bottom of the z-order", () -> container.add(probe));
             if (!probe.isDisplayable() || !probe.isLightweight()) {
                 throw new RuntimeException("test setup: the probe must be displayable and lightweight");
             }
-            check("setComponentZOrder() to the bottom and back to the top", () -> {
+            check("setComponentZOrder() to the top and back to the bottom", () -> {
                 container.setComponentZOrder(probe, 0);
                 container.setComponentZOrder(probe, container.getComponentCount() - 1);
             });
