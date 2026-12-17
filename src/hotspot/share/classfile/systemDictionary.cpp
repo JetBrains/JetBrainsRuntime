@@ -957,10 +957,13 @@ InstanceKlass* SystemDictionary::resolve_class_from_stream(
   } else {
     define_instance_class(k, old_klass, class_loader, THREAD);
 
-    // If defining the class throws an exception register 'k' for cleanup.
+    // If defining the class throws an exception register 'k' for cleanup, unless it was defined: a JVMTI
+    // ClassLoad callback can leave an exception after the class entered the dictionary.
     if (HAS_PENDING_EXCEPTION) {
       assert(k != nullptr, "Must have an instance klass here!");
-      loader_data->add_to_deallocate_list(k);
+      if (find_instance_klass(THREAD, h_name, class_loader) != k) {
+        loader_data->add_to_deallocate_list(k);
+      }
       return nullptr;
     }
   }
@@ -1567,7 +1570,8 @@ InstanceKlass* SystemDictionary::find_or_define_instance_class(Symbol* class_nam
     // If a parallel capable class loader already defined this class, register 'k' for cleanup.
     assert(defined_k != nullptr, "Should have a klass if there's no exception");
     k->class_loader_data()->add_to_deallocate_list(k);
-  } else if (HAS_PENDING_EXCEPTION) {
+  } else if (HAS_PENDING_EXCEPTION && find_instance_klass(THREAD, class_name, class_loader) != k) {
+    // A JVMTI ClassLoad callback can leave an exception after the class entered the dictionary: k stays defined.
     // Remove this InstanceKlass from the LoaderConstraintTable if added.
     LoaderConstraintTable::remove_failed_loaded_klass(k, class_loader_data(class_loader));
     assert(defined_k == nullptr, "Should not have a klass if there's an exception");
