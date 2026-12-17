@@ -869,7 +869,7 @@ public final class LWCToolkit extends LWToolkit {
             ((LWCToolkit)Toolkit.getDefaultToolkit()).getSystemEventQueueForInvokeAndWait().postEvent(invocationEvent);
         }
 
-        AWTThreading awtThreading = AWTThreading.getInstance(component);
+        AWTThreading awtThreading = AWTThreading.getInstance();
         if (DISPOSE_INVOCATION_ON_EDT_FREE && awtThreading != null) { // null: no EDT (JBR-6881)
             CompletableFuture<Void> eventDispatchThreadFreeFuture =
               awtThreading.onEventDispatchThreadFree(() -> {
