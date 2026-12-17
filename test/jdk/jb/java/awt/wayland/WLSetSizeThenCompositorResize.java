@@ -26,9 +26,12 @@
  * @summary JBR-10929: after JFrame.setSize() on a visible frame, the frame must still accept
  *          sizes chosen by the compositor (as in an interactive resize)
  * @requires os.family == "linux"
+ * @library /test/lib
  * @key headful
  * @run main/timeout=120 WLSetSizeThenCompositorResize
  */
+
+import jtreg.SkippedException;
 
 import javax.swing.JButton;
 import javax.swing.JFrame;
@@ -55,7 +58,7 @@ import java.util.regex.Pattern;
  * An interactive (drag) resize cannot be performed from a test, but the compositor can be asked to resize
  * the window through its own control interface, which results in the same xdg_toplevel.configure with
  * a size the compositor chose. Supported: niri ({@code niri msg}), sway ({@code swaymsg}) and KWin
- * (a KWin script loaded over D-Bus). With any other compositor the test is skipped.
+ * (a KWin script loaded over D-Bus). With any other compositor the test is skipped (jtreg.SkippedException).
  * <ol>
  * <li>Control: the compositor widens the freshly shown frame; the frame must follow, otherwise the
  *     compositor resize does not work in this environment and the test is skipped.</li>
@@ -79,13 +82,11 @@ public class WLSetSizeThenCompositorResize {
     public static void main(String[] args) throws Exception {
         String tk = Toolkit.getDefaultToolkit().getClass().getName();
         if (!tk.equals("sun.awt.wl.WLToolkit")) {
-            System.out.println("Skipped: toolkit is " + tk + ", not WLToolkit");
-            return;
+            throw new SkippedException("toolkit is " + tk + ", not WLToolkit");
         }
         Resizer resizer = findResizer();
         if (resizer == null) {
-            System.out.println("Skipped: no supported compositor control interface (niri, sway, KWin) found");
-            return;
+            throw new SkippedException("no supported compositor control interface (niri, sway, KWin) found");
         }
         System.out.println("Compositor control: " + resizer.name());
 
@@ -116,9 +117,8 @@ public class WLSetSizeThenCompositorResize {
             int controlWidth = shown.width > 800 ? shown.width - 300 : shown.width + 200;
             resizer.setWidth(controlWidth, shown);
             if (!waitFor(robot, () -> Math.abs(size(frame).width - controlWidth) <= TOLERANCE)) {
-                System.out.println("Skipped: the compositor resize had no effect even without a prior setSize() ("
+                throw new SkippedException("the compositor resize had no effect even without a prior setSize() ("
                         + size(frame) + ", asked for width " + controlWidth + ")");
-                return;
             }
             settle(robot);
             System.out.println("control resize by the compositor: " + size(frame));
