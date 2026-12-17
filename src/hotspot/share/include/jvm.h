@@ -224,6 +224,19 @@ JVM_DumpDynamicArchive(JNIEnv* env, jstring archiveName);
 JNIEXPORT jboolean JNICALL
 JVM_NeedsClassInitBarrierForCDS(JNIEnv* env, jclass cls);
 
+JNIEXPORT jint JNICALL
+JVM_RegisterAOTClassLoader(JNIEnv* env, jobject loader, jstring profile, jobjectArray searchOrder,
+                           jobject parent, jobjectArray bypassPackages, jboolean hasTransformer);
+
+JNIEXPORT jboolean JNICALL
+JVM_CheckAOTClassLoaderMutation(JNIEnv* env, jobject loader, jint kind, jobjectArray newSearchOrder);
+
+JNIEXPORT jboolean JNICALL
+JVM_IsAOTClassLoaderBindingApplicable(JNIEnv* env);
+
+JNIEXPORT void JNICALL
+JVM_DeclineAOTClassLoaderBinding(JNIEnv* env, jstring reason);
+
 /*
  * java.lang.Throwable
  */

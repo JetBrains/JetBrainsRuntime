@@ -23,6 +23,7 @@
  */
 
 #include "cds.h"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/archiveHeapLoader.hpp"
 #include "cds/cdsConstants.hpp"
 #include "cds/filemap.hpp"
@@ -2001,6 +2002,93 @@ WB_ENTRY(jint, WB_getFieldEntriesLength(JNIEnv* env, jobject wb, jclass klass))
   return cp->resolved_field_entries_length();
 WB_END
 
+WB_ENTRY(jint, WB_getResolvedFieldEntriesCount(JNIEnv* env, jobject wb, jclass klass))
+  InstanceKlass* ik = InstanceKlass::cast(java_lang_Class::as_Klass(JNIHandles::resolve(klass)));
+  ConstantPool* cp = ik->constants();
+  if (cp->cache() == nullptr) {
+    return -1;
+  }
+  int n = 0;
+  for (int i = 0; i < cp->resolved_field_entries_length(); i++) {
+    ResolvedFieldEntry* e = cp->resolved_field_entry_at(i);
+    if (e->is_resolved(Bytecodes::_getfield) || e->is_resolved(Bytecodes::_putfield) ||
+        e->is_resolved(Bytecodes::_getstatic) || e->is_resolved(Bytecodes::_putstatic)) {
+      n++;
+    }
+  }
+  return n;
+WB_END
+
+WB_ENTRY(jint, WB_AOTCustomLoaderRestoreControl(JNIEnv* env, jobject wb, jint op))
+  return AOTCustomSystemLoaderLinker::restore_control(op);
+WB_END
+
+WB_ENTRY(jint, WB_AOTCustomLoaderConstraintState(JNIEnv* env, jobject wb, jstring name))
+  ResourceMark rm(THREAD);
+  char* str = java_lang_String::as_utf8_string(JNIHandles::resolve_non_null(name));
+  for (char* p = str; *p != '\0'; p++) {
+    if (*p == '.') {
+      *p = '/';
+    }
+  }
+  TempNewSymbol sym = SymbolTable::new_symbol(str);
+  return AOTCustomSystemLoaderLinker::constraint_state(sym);
+WB_END
+
+WB_ENTRY(jint, WB_AOTCustomLoaderOldMethods(JNIEnv* env, jobject wb, jstring name))
+  ResourceMark rm(THREAD);
+  char* str = java_lang_String::as_utf8_string(JNIHandles::resolve_non_null(name));
+  for (char* p = str; *p != '\0'; p++) {
+    if (*p == '.') {
+      *p = '/';
+    }
+  }
+  TempNewSymbol sym = SymbolTable::new_symbol(str);
+  return AOTCustomSystemLoaderLinker::old_method_entries_for_testing(sym);
+WB_END
+
+WB_ENTRY(jint, WB_AOTCustomLoaderClassInfo(JNIEnv* env, jobject wb, jstring name))
+  ResourceMark rm(THREAD);
+  char* str = java_lang_String::as_utf8_string(JNIHandles::resolve_non_null(name));
+  for (char* p = str; *p != '\0'; p++) {
+    if (*p == '.') {
+      *p = '/';
+    }
+  }
+  TempNewSymbol sym = SymbolTable::new_symbol(str);
+  return AOTCustomSystemLoaderLinker::class_info_for_testing(sym, THREAD);
+WB_END
+
+WB_ENTRY(jint, WB_AOTCustomLoaderClassState(JNIEnv* env, jobject wb, jstring name))
+  ResourceMark rm(THREAD);
+  char* str = java_lang_String::as_utf8_string(JNIHandles::resolve_non_null(name));
+  for (char* p = str; *p != '\0'; p++) {
+    if (*p == '.') {
+      *p = '/';
+    }
+  }
+  TempNewSymbol sym = SymbolTable::new_symbol(str);
+  return AOTCustomSystemLoaderLinker::class_state(sym);
+WB_END
+
+WB_ENTRY(jint, WB_getResolvedMethodEntriesCount(JNIEnv* env, jobject wb, jclass klass))
+  InstanceKlass* ik = InstanceKlass::cast(java_lang_Class::as_Klass(JNIHandles::resolve(klass)));
+  ConstantPool* cp = ik->constants();
+  if (cp->cache() == nullptr) {
+    return -1;
+  }
+  int n = 0;
+  for (int i = 0; i < cp->resolved_method_entries_length(); i++) {
+    ResolvedMethodEntry* e = cp->resolved_method_entry_at(i);
+    if (e->is_resolved(Bytecodes::_invokevirtual) || e->is_resolved(Bytecodes::_invokespecial) ||
+        e->is_resolved(Bytecodes::_invokeinterface) || e->is_resolved(Bytecodes::_invokestatic) ||
+        e->is_resolved(Bytecodes::_invokehandle)) {
+      n++;
+    }
+  }
+  return n;
+WB_END
+
 WB_ENTRY(jint, WB_getFieldCPIndex(JNIEnv* env, jobject wb, jclass klass, jint index))
   InstanceKlass* ik = InstanceKlass::cast(java_lang_Class::as_Klass(JNIHandles::resolve(klass)));
   ConstantPool* cp = ik->constants();
@@ -2985,6 +3073,13 @@ static JNINativeMethod methods[] = {
   {CC"getConstantPool0",   CC"(Ljava/lang/Class;)J",  (void*)&WB_GetConstantPool    },
   {CC"getResolvedReferences0", CC"(Ljava/lang/Class;)[Ljava/lang/Object;", (void*)&WB_GetResolvedReferences},
   {CC"getFieldEntriesLength0", CC"(Ljava/lang/Class;)I",  (void*)&WB_getFieldEntriesLength},
+  {CC"getResolvedFieldEntriesCount0", CC"(Ljava/lang/Class;)I", (void*)&WB_getResolvedFieldEntriesCount},
+  {CC"getResolvedMethodEntriesCount0", CC"(Ljava/lang/Class;)I", (void*)&WB_getResolvedMethodEntriesCount},
+  {CC"aotCustomLoaderRestoreControl", CC"(I)I", (void*)&WB_AOTCustomLoaderRestoreControl},
+  {CC"aotCustomLoaderClassState", CC"(Ljava/lang/String;)I", (void*)&WB_AOTCustomLoaderClassState},
+  {CC"aotCustomLoaderClassInfo", CC"(Ljava/lang/String;)I", (void*)&WB_AOTCustomLoaderClassInfo},
+  {CC"aotCustomLoaderOldMethods", CC"(Ljava/lang/String;)I", (void*)&WB_AOTCustomLoaderOldMethods},
+  {CC"aotCustomLoaderConstraintState", CC"(Ljava/lang/String;)I", (void*)&WB_AOTCustomLoaderConstraintState},
   {CC"getFieldCPIndex0",    CC"(Ljava/lang/Class;I)I", (void*)&WB_getFieldCPIndex},
   {CC"getMethodEntriesLength0", CC"(Ljava/lang/Class;)I",  (void*)&WB_getMethodEntriesLength},
   {CC"getMethodCPIndex0",    CC"(Ljava/lang/Class;I)I", (void*)&WB_getMethodCPIndex},

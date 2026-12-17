@@ -23,6 +23,7 @@
  */
 
 #include "cds/aotConstantPoolResolver.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/archiveBuilder.hpp"
 #include "cds/archiveUtils.inline.hpp"
 #include "cds/cdsConfig.hpp"
@@ -69,6 +70,9 @@ void FinalImageRecipes::record_recipes_for_constantpool() {
       InstanceKlass* ik = InstanceKlass::cast(k);
       ConstantPool* cp = ik->constants();
       ConstantPoolCache* cp_cache = cp->cache();
+      if (AOTCustomSystemLoaderLinker::is_defined_by_supported_loader(ik)) {
+        flags |= DEFINED_BY_CUSTOM_SYSTEM_LOADER;
+      }
 
       for (int cp_index = 1; cp_index < cp->length(); cp_index++) { // Index 0 is unused
         if (cp->tag_at(cp_index).value() == JVM_CONSTANT_Class) {
@@ -177,6 +181,12 @@ void FinalImageRecipes::load_all_classes(TRAPS) {
         SystemDictionaryShared::init_dumptime_info(ik);
         SystemDictionaryShared::add_unregistered_class(THREAD, ik);
         SystemDictionaryShared::copy_unregistered_class_size_and_crc32(ik);
+        // The class is not verified again at run time: keep the constraints of its verification.
+        SystemDictionaryShared::copy_unregistered_verification_constraints_from_preimage(ik);
+        if ((_cp_flags->at(i) & DEFINED_BY_CUSTOM_SYSTEM_LOADER) != 0) {
+          AOTCustomSystemLoaderLinker::note_trained_class(ik);
+          AOTCustomSystemLoaderLinker::request(ik, _cp_recipes->at(i), CHECK);
+        }
       } else if (!ik->is_hidden()) {
         Klass* actual = SystemDictionary::resolve_or_fail(ik->name(), class_loader, true, CHECK);
         if (actual != ik) {
@@ -191,6 +201,7 @@ void FinalImageRecipes::load_all_classes(TRAPS) {
       }
     }
   }
+  AOTCustomSystemLoaderLinker::finish_requests(CHECK);
 }
 
 void FinalImageRecipes::record_recipes() {
@@ -198,6 +209,8 @@ void FinalImageRecipes::record_recipes() {
   _final_image_recipes = new FinalImageRecipes();
   _final_image_recipes->record_all_classes();
   _final_image_recipes->record_recipes_for_constantpool();
+  _final_image_recipes->_custom_loader_descriptor = AOTCustomSystemLoaderLinker::archive_recorded_descriptor();
+  ArchivePtrMarker::mark_pointer(&_final_image_recipes->_custom_loader_descriptor);
 }
 
 void FinalImageRecipes::apply_recipes(TRAPS) {
@@ -205,8 +218,9 @@ void FinalImageRecipes::apply_recipes(TRAPS) {
   if (_final_image_recipes != nullptr) {
     _final_image_recipes->apply_recipes_impl(THREAD);
     if (HAS_PENDING_EXCEPTION) {
+      oop message = java_lang_Throwable::message(PENDING_EXCEPTION);
       log_error(aot)("%s: %s", PENDING_EXCEPTION->klass()->external_name(),
-                     java_lang_String::as_utf8_string(java_lang_Throwable::message(PENDING_EXCEPTION)));
+                     message != nullptr ? java_lang_String::as_utf8_string(message) : "(no message)");
       log_error(aot)("Please check if your VM command-line is the same as in the training run");
       MetaspaceShared::unrecoverable_writing_error("Unexpected exception, use -Xlog:aot,exceptions=trace for detail");
     }
@@ -217,6 +231,7 @@ void FinalImageRecipes::apply_recipes(TRAPS) {
 }
 
 void FinalImageRecipes::apply_recipes_impl(TRAPS) {
+  AOTCustomSystemLoaderLinker::set_recorded_descriptor(_custom_loader_descriptor);
   load_all_classes(CHECK);
   apply_recipes_for_constantpool(THREAD);
 }

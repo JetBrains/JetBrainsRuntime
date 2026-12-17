@@ -23,6 +23,7 @@
  */
 
 #include "cds/aotClassInitializer.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/archiveUtils.hpp"
 #include "cds/cdsConfig.hpp"
 #include "cds/cdsEnumKlass.hpp"
@@ -1020,6 +1021,8 @@ bool InstanceKlass::link_class_impl(TRAPS) {
         // also sets rewritten
         rewrite_class(CHECK_false);
       } else if (is_shared()) {
+        // Check these constraints even for prelinked SYSTEM classes. A JVMTI agent
+        // can transform a class named by a constraint before it is first loaded.
         SystemDictionaryShared::check_verification_constraints(this, CHECK_false);
       }
 
@@ -1045,6 +1048,7 @@ bool InstanceKlass::link_class_impl(TRAPS) {
         vtable().initialize_vtable_and_check_constraints(CHECK_false);
         itable().initialize_itable_and_check_constraints(CHECK_false);
       }
+      AOTCustomSystemLoaderLinker::log_linking(this, !need_init_table);
 #ifdef ASSERT
       vtable().verify(tty, true);
       // In case itable verification is ever added.

@@ -27,6 +27,7 @@
 #include "cds/aotClassLinker.hpp"
 #include "cds/aotClassLocation.hpp"
 #include "cds/aotConstantPoolResolver.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/aotLinkedClassBulkLoader.hpp"
 #include "cds/aotLogging.hpp"
 #include "cds/aotReferenceObjSupport.hpp"
@@ -1994,6 +1995,7 @@ void MetaspaceShared::initialize_shared_spaces() {
   intptr_t* array = (intptr_t*)buffer;
   ReadClosure rc(&array, (intptr_t)SharedBaseAddress);
   serialize(&rc);
+  AOTCustomSystemLoaderLinker::check_archived_roles(static_mapinfo->header()->aot_linked_loader_roles());
 
   // Finish up archived heap initialization. These must be
   // done after ReadClosure.

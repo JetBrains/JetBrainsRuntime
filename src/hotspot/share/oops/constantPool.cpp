@@ -23,6 +23,7 @@
  */
 
 #include "cds/aotConstantPoolResolver.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/archiveBuilder.hpp"
 #include "cds/archiveHeapLoader.hpp"
 #include "cds/archiveHeapWriter.hpp"
@@ -505,6 +506,11 @@ void ConstantPool::remove_unshareable_entries() {
     int cp_tag = tag_at(cp_index).value();
     switch (cp_tag) {
     case JVM_CONSTANT_UnresolvedClass:
+      if (AOTCustomSystemLoaderLinker::try_preresolve_klass_entry(this, cp_index)) {
+        tag_at_put(cp_index, JVM_CONSTANT_Class);
+        ArchiveBuilder::alloc_stats()->record_klass_cp_entry(true, false);
+        break;
+      }
       ArchiveBuilder::alloc_stats()->record_klass_cp_entry(false, false);
       break;
     case JVM_CONSTANT_UnresolvedClassInError:

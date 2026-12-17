@@ -135,6 +135,18 @@
           "Allow AOT with custom system class loaders and skip AOT indy "   \
           "linking for bootstrap classes in unnamed modules")               \
                                                                             \
+  product(bool, AOTLinkCustomSystemLoaderClasses, false, EXPERIMENTAL,      \
+          "AOT-link classes defined by a supported custom system class "    \
+          "loader; they are assembled with restricted CP entries and "      \
+          "installed on request. Requires AOTAllowCustomSystemClassLoader") \
+                                                                            \
+  product(bool, AOTPrelinkCustomSystemLoaderClasses, true, EXPERIMENTAL,    \
+          "With AOTLinkCustomSystemLoaderClasses: cache vtables and itables " \
+          "of eligible classes and permit eligible builtin class, field, " \
+          "and method CP entries. Verification constraints are checked "   \
+          "when linking at run time. When false, class CP entries for the " \
+          "class itself and its supertypes are kept")                       \
+                                                                            \
   product(bool, AOTCacheParallelRelocation, true, DIAGNOSTIC,               \
           "Use parallel relocation code to speed up startup.")              \
                                                                             \

@@ -24,6 +24,7 @@
 
 #include "cds/aotClassLinker.hpp"
 #include "cds/aotConstantPoolResolver.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/aotLinkedClassTable.hpp"
 #include "cds/archiveBuilder.hpp"
 #include "cds/archiveUtils.inline.hpp"
@@ -183,6 +184,9 @@ void AOTClassLinker::add_candidates() {
         try_add_candidate(InstanceKlass::cast(k));
       }
     }
+    if (CDSConfig::is_dumping_final_static_archive()) {
+      AOTCustomSystemLoaderLinker::select_candidates();
+    }
   }
 }
 
@@ -196,6 +200,9 @@ void AOTClassLinker::write_to_archive() {
     table->set_boot2(write_classes(nullptr, false));
     table->set_platform(write_classes(SystemDictionary::java_platform_loader(), false));
     table->set_app(write_classes(SystemDictionary::cds_app_loader(), false));
+    if (CDSConfig::is_dumping_final_static_archive()) {
+      AOTCustomSystemLoaderLinker::write_to_archive(table);
+    }
   }
 }
 
@@ -271,6 +278,8 @@ const char* AOTClassLinker::class_category_name(Klass* k) {
 
   if (k->is_array_klass()) {
     return "array";
+  } else if (AOTCustomSystemLoaderLinker::is_candidate(InstanceKlass::cast(k))) {
+    return "custom";
   } else {
     oop loader = k->class_loader();
     if (loader == nullptr) {

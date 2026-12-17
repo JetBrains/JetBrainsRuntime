@@ -30,10 +30,31 @@
 AOTLinkedClassTable AOTLinkedClassTable::_for_static_archive;
 AOTLinkedClassTable AOTLinkedClassTable::_for_dynamic_archive;
 
+void AOTLinkedRoleSet::serialize(SerializeClosure* soc) {
+  soc->do_ptr((void**)&_classes);
+  soc->do_ptr((void**)&_loader_klass);
+  soc->do_ptr((void**)&_descriptor);
+  soc->do_ptr((void**)&_prelinked);
+  soc->do_ptr((void**)&_initiated);
+}
+
 void AOTLinkedClassTable::serialize(SerializeClosure* soc) {
   soc->do_ptr((void**)&_boot);
   soc->do_ptr((void**)&_boot2);
   soc->do_ptr((void**)&_platform);
   soc->do_ptr((void**)&_app);
+  for (int i = 0; i < AOT_LOADER_ROLE_COUNT; i++) {
+    _roles[i].serialize(soc);
+  }
+}
+
+u4 AOTLinkedClassTable::roles_with_classes() const {
+  u4 mask = 0;
+  for (int i = 0; i < AOT_LOADER_ROLE_COUNT; i++) {
+    if (!_roles[i].is_empty()) {
+      mask |= aot_loader_role_bit((AOTLoaderRole)i);
+    }
+  }
+  return mask;
 }
 

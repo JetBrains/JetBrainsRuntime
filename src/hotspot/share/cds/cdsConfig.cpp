@@ -619,6 +619,9 @@ bool CDSConfig::check_vm_args_consistency(bool patch_mod_javabase, bool mode_fla
   // option can be specified before or after the system loader property.
   const char* custom_system_loader =
       Arguments::get_property("java.system.class.loader");
+  if (AOTLinkCustomSystemLoaderClasses && !AOTAllowCustomSystemClassLoader) {
+    vm_exit_during_initialization("-XX:+AOTLinkCustomSystemLoaderClasses requires -XX:+AOTAllowCustomSystemClassLoader");
+  }
   if (custom_system_loader != nullptr && !AOTAllowCustomSystemClassLoader) {
     stop_dumping_full_module_graph();
     stop_using_full_module_graph();

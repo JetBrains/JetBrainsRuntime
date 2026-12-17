@@ -23,6 +23,8 @@
  */
 
 #include "cds/aotClassLocation.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
+#include "cds/aotLinkedClassTable.hpp"
 #include "cds/aotLogging.hpp"
 #include "cds/archiveBuilder.hpp"
 #include "cds/archiveHeapLoader.inline.hpp"
@@ -247,6 +249,8 @@ void FileMapHeader::populate(FileMapInfo *info, size_t core_region_alignment,
   _has_aot_linked_classes = CDSConfig::is_dumping_aot_linked_classes();
   _has_custom_system_class_loader = CDSConfig::has_custom_system_class_loader();
   _aot_allow_custom_system_class_loader = AOTAllowCustomSystemClassLoader;
+  _aot_linked_loader_roles = AOTCustomSystemLoaderLinker::has_candidates()
+                              ? aot_loader_role_bit(AOTLoaderRole::SYSTEM) : 0;
   _has_full_module_graph = CDSConfig::is_dumping_full_module_graph();
 
   // The following fields are for sanity checks for whether this archive
@@ -323,6 +327,10 @@ void FileMapHeader::print(outputStream* st) {
   st->print_cr("- has_full_module_graph           %d", _has_full_module_graph);
   st->print_cr("- has_aot_linked_classes          %d", _has_aot_linked_classes);
   st->print_cr("- custom_system_class_loader:     %d", _has_custom_system_class_loader);
+  st->print_cr("- aot_linked_loader_roles:        0x%x", _aot_linked_loader_roles);
+  // The header starts at file offset 0.
+  st->print_cr("- aot_linked_loader_roles_offset: %d",
+               (int)((address)&_aot_linked_loader_roles - (address)this));
   st->print_cr("- allow_custom_system_loader:     %d", _aot_allow_custom_system_class_loader);
 }
 
@@ -2030,6 +2038,16 @@ bool FileMapHeader::validate() {
         file_type,
         _aot_allow_custom_system_class_loader ? "true" : "false",
         AOTAllowCustomSystemClassLoader ? "true" : "false");
+    return false;
+  }
+
+  if ((_aot_linked_loader_roles & ~AOT_LOADER_ROLES_KNOWN) != 0) {
+    aot_log_error(aot)("%s has AOT-linked classes for unknown loader roles (role mask 0x%x, known 0x%x)",
+                      file_type, _aot_linked_loader_roles, AOT_LOADER_ROLES_KNOWN);
+    return false;
+  }
+  if ((_aot_linked_loader_roles & aot_loader_role_bit(AOTLoaderRole::SYSTEM)) != 0 &&
+      !AOTCustomSystemLoaderLinker::validate_runtime_configuration(file_type)) {
     return false;
   }
 

@@ -23,6 +23,7 @@
  */
 
 #include "cds/aotClassInitializer.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/cdsConfig.hpp"
 #include "cds/classListParser.hpp"
 #include "cds/classListWriter.hpp"
@@ -1104,6 +1105,9 @@ JVM_ENTRY(jclass, JVM_FindLoadedClass(JNIEnv *env, jobject loader, jstring name)
   Handle h_loader(THREAD, JNIHandles::resolve(loader));
   Klass* k = SystemDictionary::find_instance_or_array_klass(THREAD, klass_name, h_loader);
 #if INCLUDE_CDS
+  if (k == nullptr) {
+    k = AOTCustomSystemLoaderLinker::find_or_restore(klass_name, h_loader, CHECK_NULL);
+  }
   if (k == nullptr) {
     // If the class is not already loaded, try to see if it's in the shared
     // archive for the current classloader (h_loader).
@@ -3542,6 +3546,49 @@ JVM_ENTRY(void, JVM_DumpDynamicArchive(JNIEnv *env, jstring archiveName))
   char* archive_name  = java_lang_String::as_utf8_string(file_handle());
   DynamicArchive::dump_for_jcmd(archive_name, CHECK);
 #endif // INCLUDE_CDS
+JVM_END
+
+JVM_ENTRY(jint, JVM_RegisterAOTClassLoader(JNIEnv* env, jobject loader, jstring profile,
+                                          jobjectArray searchOrder, jobject parent,
+                                          jobjectArray bypassPackages, jboolean hasTransformer))
+#if INCLUDE_CDS
+  Handle h_loader(THREAD, JNIHandles::resolve_non_null(loader));
+  Handle h_profile(THREAD, JNIHandles::resolve(profile));
+  objArrayHandle h_order(THREAD, objArrayOop(JNIHandles::resolve_non_null(searchOrder)));
+  Handle h_parent(THREAD, JNIHandles::resolve(parent));
+  objArrayHandle h_bypass(THREAD, objArrayOop(JNIHandles::resolve_non_null(bypassPackages)));
+  return AOTCustomSystemLoaderLinker::register_loader(h_loader, h_profile, h_order, h_parent, h_bypass,
+                                                      hasTransformer, THREAD);
+#else
+  return 0;
+#endif
+JVM_END
+
+JVM_ENTRY(jboolean, JVM_CheckAOTClassLoaderMutation(JNIEnv* env, jobject loader, jint kind,
+                                                  jobjectArray newSearchOrder))
+#if INCLUDE_CDS
+  Handle h_loader(THREAD, JNIHandles::resolve_non_null(loader));
+  objArrayHandle h_order(THREAD, objArrayOop(JNIHandles::resolve(newSearchOrder)));
+  return AOTCustomSystemLoaderLinker::check_mutation(h_loader, kind, h_order, THREAD);
+#else
+  return true;
+#endif
+JVM_END
+
+JVM_ENTRY(jboolean, JVM_IsAOTClassLoaderBindingApplicable(JNIEnv* env))
+#if INCLUDE_CDS
+  return AOTCustomSystemLoaderLinker::is_binding_applicable();
+#else
+  return false;
+#endif
+JVM_END
+
+JVM_ENTRY(void, JVM_DeclineAOTClassLoaderBinding(JNIEnv* env, jstring reason))
+#if INCLUDE_CDS
+  ResourceMark rm(THREAD);
+  oop r = JNIHandles::resolve(reason);
+  AOTCustomSystemLoaderLinker::decline_binding(r == nullptr ? "unknown" : java_lang_String::as_utf8_string(r));
+#endif
 JVM_END
 
 JVM_ENTRY(jboolean, JVM_NeedsClassInitBarrierForCDS(JNIEnv* env, jclass cls))

@@ -31,6 +31,48 @@ template <typename T> class Array;
 class InstanceKlass;
 class SerializeClosure;
 
+// A role identifies a loader instance. Its class is checked for compatibility,
+// but is not the key of the archived set.
+enum class AOTLoaderRole : u1 {
+  SYSTEM = 0,
+};
+const int AOT_LOADER_ROLE_COUNT = 1;
+
+inline u4 aot_loader_role_bit(AOTLoaderRole role) {
+  return ((u4)1) << (int)role;
+}
+const u4 AOT_LOADER_ROLES_KNOWN = 0x1;
+
+// Classes and metadata needed to restore one loader role.
+class AOTLinkedRoleSet {
+  Array<InstanceKlass*>* _classes;
+  InstanceKlass* _loader_klass;
+  Array<char>* _descriptor;
+  Array<u1>* _prelinked;
+  Array<InstanceKlass*>* _initiated;
+
+public:
+  AOTLinkedRoleSet() :
+    _classes(nullptr), _loader_klass(nullptr), _descriptor(nullptr),
+    _prelinked(nullptr), _initiated(nullptr) {}
+
+  bool is_empty() const { return _classes == nullptr; }
+
+  Array<InstanceKlass*>* classes() const { return _classes; }
+  InstanceKlass* loader_klass() const { return _loader_klass; }
+  Array<char>* descriptor() const { return _descriptor; }
+  Array<u1>* prelinked() const { return _prelinked; }
+  Array<InstanceKlass*>* initiated() const { return _initiated; }
+
+  void set_classes(Array<InstanceKlass*>* value) { _classes = value; }
+  void set_loader_klass(InstanceKlass* value) { _loader_klass = value; }
+  void set_descriptor(Array<char>* value) { _descriptor = value; }
+  void set_prelinked(Array<u1>* value) { _prelinked = value; }
+  void set_initiated(Array<InstanceKlass*>* value) { _initiated = value; }
+
+  void serialize(SerializeClosure* soc);
+};
+
 // Classes to be bulk-loaded, in the "linked" state, at VM bootstrap.
 //
 // AOTLinkedClassTable is produced by AOTClassLinker when an AOTCache is assembled.
@@ -48,6 +90,7 @@ class AOTLinkedClassTable {
   Array<InstanceKlass*>* _boot2; // boot classes in other modules
   Array<InstanceKlass*>* _platform;
   Array<InstanceKlass*>* _app;
+  AOTLinkedRoleSet _roles[AOT_LOADER_ROLE_COUNT];
 
 public:
   AOTLinkedClassTable() :
@@ -65,6 +108,16 @@ public:
   Array<InstanceKlass*>* boot2()    const { return _boot2;    }
   Array<InstanceKlass*>* platform() const { return _platform; }
   Array<InstanceKlass*>* app()      const { return _app;      }
+  AOTLinkedRoleSet* role_set(AOTLoaderRole role) {
+    return &_roles[(int)role];
+  }
+
+  const AOTLinkedRoleSet* role_set(AOTLoaderRole role) const {
+    return &_roles[(int)role];
+  }
+
+  // Mask of roles with a non-empty set.
+  u4 roles_with_classes() const;
 
   void set_boot    (Array<InstanceKlass*>* value) { _boot     = value; }
   void set_boot2   (Array<InstanceKlass*>* value) { _boot2    = value; }

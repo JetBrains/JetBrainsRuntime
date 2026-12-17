@@ -155,6 +155,7 @@ public:
   void add_verification_constraint(InstanceKlass* k, Symbol* name,
          Symbol* from_name, bool from_field_is_protected, bool from_is_array, bool from_is_object);
   void record_linking_constraint(Symbol* name, Handle loader1, Handle loader2);
+  void record_linking_constraint_types(Symbol* name, char loader_type1, char loader_type2);
   void add_enum_klass_static_field(int archived_heap_root_index);
   int  enum_klass_static_field(int which_field);
   bool is_builtin();

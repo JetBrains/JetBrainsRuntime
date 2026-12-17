@@ -58,6 +58,8 @@ public:
   //                                           bool is_method)
 
   static InstanceKlass* find_constrained_klass(Symbol* name, ClassLoaderData* loader);
+  // WhiteBox: 0 if absent, 1 if present without a class, 2 if present with a class.
+  static int constraint_state_for_testing(Symbol* name, ClassLoaderData* loader);
 
   // Class loader constraints
   static bool check_or_update(InstanceKlass* k, ClassLoaderData* loader, Symbol* name);

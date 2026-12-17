@@ -22,6 +22,7 @@
  *
  */
 
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/archiveBuilder.hpp"
 #include "cds/dumpTimeClassInfo.inline.hpp"
 #include "cds/runTimeClassInfo.hpp"
@@ -80,6 +81,9 @@ void DumpTimeClassInfo::add_verification_constraint(InstanceKlass* k, Symbol* na
 }
 
 static char get_loader_type_by(oop loader) {
+  if (AOTCustomSystemLoaderLinker::is_supported_loader(loader)) {
+    return AOTCustomSystemLoaderLinker::LOADER_TYPE;
+  }
   assert(SystemDictionary::is_boot_class_loader(loader) ||
          SystemDictionary::is_platform_class_loader(loader) ||
          SystemDictionary::is_cds_app_class_loader(loader),
@@ -92,6 +96,19 @@ static char get_loader_type_by(oop loader) {
     assert(SystemDictionary::is_cds_app_class_loader(loader), "Class loader mismatch");
     return (char)ClassLoader::APP_LOADER;
   }
+}
+
+void DumpTimeClassInfo::record_linking_constraint_types(Symbol* name, char loader_type1, char loader_type2) {
+  if (_loader_constraints == nullptr) {
+    _loader_constraints = new (mtClass) GrowableArray<DTLoaderConstraint>(4, mtClass);
+  }
+  DTLoaderConstraint lc(name, loader_type1, loader_type2);
+  for (int i = 0; i < _loader_constraints->length(); i++) {
+    if (lc.equals(_loader_constraints->at(i))) {
+      return;
+    }
+  }
+  _loader_constraints->append(lc);
 }
 
 void DumpTimeClassInfo::record_linking_constraint(Symbol* name, Handle loader1, Handle loader2) {
@@ -120,11 +137,12 @@ void DumpTimeClassInfo::record_linking_constraint(Symbol* name, Handle loader1, 
   if (log.is_enabled()) {
     ResourceMark rm;
     // Use loader[0]/loader[1] to be consistent with the logs in loaderConstraints.cpp
-    log.print("[CDS record loader constraint for class: %s constraint_name: %s loader[0]: %s loader[1]: %s total %d]",
+    log.print("[CDS record loader constraint for class: %s constraint_name: %s loader[0]: %s loader[1]: %s total %d "
+              "loader types %d %d]",
               _klass->external_name(), name->as_C_string(),
               ClassLoaderData::class_loader_data(loader1())->loader_name_and_id(),
               ClassLoaderData::class_loader_data(loader2())->loader_name_and_id(),
-              _loader_constraints->length());
+              _loader_constraints->length(), lt1, lt2);
   }
 }
 

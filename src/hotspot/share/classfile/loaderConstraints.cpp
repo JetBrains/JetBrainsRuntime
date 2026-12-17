@@ -440,6 +440,12 @@ bool LoaderConstraintTable::check_or_update(InstanceKlass* k,
   }
 }
 
+int LoaderConstraintTable::constraint_state_for_testing(Symbol* name, ClassLoaderData* loader) {
+  assert_locked_or_safepoint(SystemDictionary_lock);
+  LoaderConstraint* p = find_loader_constraint(name, loader);
+  return p == nullptr ? 0 : (p->klass() == nullptr ? 1 : 2);
+}
+
 InstanceKlass* LoaderConstraintTable::find_constrained_klass(Symbol* name,
                                                              ClassLoaderData* loader) {
   LoaderConstraint *p = find_loader_constraint(name, loader);

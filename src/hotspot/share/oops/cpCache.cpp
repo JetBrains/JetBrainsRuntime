@@ -22,7 +22,9 @@
  *
  */
 
+#include "cds/aotClassLinker.hpp"
 #include "cds/aotConstantPoolResolver.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/archiveBuilder.hpp"
 #include "cds/cdsConfig.hpp"
 #include "cds/heapShared.hpp"
@@ -56,6 +58,7 @@
 #include "runtime/atomic.hpp"
 #include "runtime/handles.inline.hpp"
 #include "runtime/mutexLocker.hpp"
+#include "runtime/signature.hpp"
 #include "runtime/synchronizer.hpp"
 #include "runtime/vm_version.hpp"
 #include "utilities/macros.hpp"
@@ -421,6 +424,33 @@ void ConstantPoolCache::remove_unshareable_info() {
 #endif
 }
 
+static bool has_reference_in_signature(Symbol* signature, bool is_method) {
+  for (SignatureStream ss(signature, is_method); !ss.is_done(); ss.next()) {
+    if (ss.is_reference()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+#ifdef ASSERT
+static size_t verified_system_entries = 0;
+
+static void verify_system_cp_target(InstanceKlass* holder, InstanceKlass* target) {
+  assert(target != nullptr, "a resolved SYSTEM entry has a target");
+  assert(holder == target || holder->is_subtype_of(target) ||
+         ((target->defined_by_boot_loader() || target->defined_by_platform_loader()) &&
+          AOTClassLinker::is_candidate(target)),
+         "archived SYSTEM CP entry of %s targets %s", holder->external_name(), target->external_name());
+}
+
+void ConstantPoolCache::log_verified_system_entries() {
+  if (AOTCustomSystemLoaderLinker::has_candidates()) {
+    log_info(aot, resolve)("Verified %zu archived SYSTEM member CP entries", verified_system_entries);
+  }
+}
+#endif
+
 void ConstantPoolCache::remove_resolved_field_entries_if_non_deterministic() {
   ConstantPool* cp = constant_pool();
   ConstantPool* src_cp =  ArchiveBuilder::current()->get_source_addr(cp);
@@ -430,7 +460,19 @@ void ConstantPoolCache::remove_resolved_field_entries_if_non_deterministic() {
     bool archived = false;
     bool resolved = rfi->is_resolved(Bytecodes::_getfield)  ||
                     rfi->is_resolved(Bytecodes::_putfield);
-    if (resolved && AOTConstantPoolResolver::is_resolution_deterministic(src_cp, cp_index)) {
+    if (resolved && AOTConstantPoolResolver::is_resolution_deterministic(src_cp, cp_index) &&
+        (!AOTCustomSystemLoaderLinker::is_candidate(src_cp->pool_holder()) ||
+         AOTCustomSystemLoaderLinker::is_candidate(rfi->field_holder()) ||
+         !has_reference_in_signature(src_cp->uncached_signature_ref_at(cp_index), false))) {
+#ifdef ASSERT
+      InstanceKlass* holder = src_cp->pool_holder();
+      if (AOTCustomSystemLoaderLinker::is_candidate(holder)) {
+        assert(!rfi->is_resolved(Bytecodes::_getstatic) && !rfi->is_resolved(Bytecodes::_putstatic),
+               "static field entry archived for SYSTEM");
+        verify_system_cp_target(holder, rfi->field_holder());
+        verified_system_entries++;
+      }
+#endif
       rfi->mark_and_relocate();
       archived = true;
     } else {
@@ -471,6 +513,26 @@ void ConstantPoolCache::remove_resolved_method_entries_if_non_deterministic() {
     resolved &= !(rme->is_resolved(Bytecodes::_invokestatic));
 
     if (resolved && can_archive_resolved_method(src_cp, rme)) {
+#ifdef ASSERT
+      InstanceKlass* holder = src_cp->pool_holder();
+      if (AOTCustomSystemLoaderLinker::is_candidate(holder)) {
+        assert(!rme->is_resolved(Bytecodes::_invokestatic) && !rme->is_resolved(Bytecodes::_invokehandle),
+               "unsupported method entry archived for SYSTEM");
+        if (rme->method() != nullptr) {
+          verify_system_cp_target(holder, rme->method()->method_holder());
+        }
+        if (rme->is_resolved(Bytecodes::_invokeinterface)) {
+          verify_system_cp_target(holder, rme->interface_klass());
+        }
+        if (rme->is_resolved(Bytecodes::_invokevirtual) && !rme->is_vfinal()) {
+          int klass_index = src_cp->uncached_klass_ref_index_at(cp_index);
+          InstanceKlass* target = rme->is_forced_virtual() ? vmClasses::Object_klass()
+              : InstanceKlass::cast(src_cp->resolved_klass_at(klass_index));
+          verify_system_cp_target(holder, target);
+        }
+        verified_system_entries++;
+      }
+#endif
       rme->mark_and_relocate(src_cp);
       archived = true;
     } else {
@@ -511,6 +573,7 @@ void ConstantPoolCache::remove_resolved_indy_entries_if_non_deterministic() {
     bool archived = false;
     bool resolved = rei->is_resolved();
     if (resolved && AOTConstantPoolResolver::is_resolution_deterministic(src_cp, cp_index)) {
+      assert(!AOTCustomSystemLoaderLinker::is_candidate(src_cp->pool_holder()), "indy entry archived for SYSTEM");
       rei->mark_and_relocate();
       archived = true;
     } else {
@@ -538,9 +601,10 @@ void ConstantPoolCache::remove_resolved_indy_entries_if_non_deterministic() {
 
 bool ConstantPoolCache::can_archive_resolved_method(ConstantPool* src_cp, ResolvedMethodEntry* method_entry) {
   InstanceKlass* pool_holder = constant_pool()->pool_holder();
-  if (pool_holder->defined_by_other_loaders()) {
-    // Archiving resolved cp entries for classes from non-builtin loaders
-    // is not yet supported.
+  if (pool_holder->defined_by_other_loaders() &&
+      !AOTCustomSystemLoaderLinker::allows_member_entries(src_cp->pool_holder())) {
+    // Archiving resolved cp entries for classes from non-builtin loaders is supported only
+    // for the AOT-linked classes of the custom system loader.
     return false;
   }
 
@@ -560,7 +624,7 @@ bool ConstantPoolCache::can_archive_resolved_method(ConstantPool* src_cp, Resolv
       return false; // FIXME: corresponding stub is generated on demand during method resolution (see LinkResolver::resolve_static_call).
     }
     if (method_entry->is_resolved(Bytecodes::_invokehandle)) {
-      if (!CDSConfig::is_dumping_method_handles()) {
+      if (pool_holder->defined_by_other_loaders() || !CDSConfig::is_dumping_method_handles()) {
         return false;
       }
 
@@ -586,6 +650,12 @@ bool ConstantPoolCache::can_archive_resolved_method(ConstantPool* src_cp, Resolv
     return false;
   }
 
+  // A cached method entry need not preserve every defining loader checked by LinkResolver.
+  if (AOTCustomSystemLoaderLinker::is_candidate(src_cp->pool_holder()) &&
+      has_reference_in_signature(src_cp->uncached_signature_ref_at(cp_index), true)) {
+    return false;
+  }
+
   if (method_entry->is_resolved(Bytecodes::_invokeinterface) ||
       method_entry->is_resolved(Bytecodes::_invokevirtual) ||
       method_entry->is_resolved(Bytecodes::_invokespecial)) {
@@ -596,10 +666,14 @@ bool ConstantPoolCache::can_archive_resolved_method(ConstantPool* src_cp, Resolv
 }
 #endif // INCLUDE_CDS
 
-void ConstantPoolCache::deallocate_contents(ClassLoaderData* data) {
-  assert(!is_shared(), "shared caches are not deallocated");
+void ConstantPoolCache::clear_resolved_references(ClassLoaderData* data) {
   data->remove_handle(_resolved_references);
   set_resolved_references(OopHandle());
+}
+
+void ConstantPoolCache::deallocate_contents(ClassLoaderData* data) {
+  assert(!is_shared(), "shared caches are not deallocated");
+  clear_resolved_references(data);
   MetadataFactory::free_array<u2>(data, _reference_map);
   set_reference_map(nullptr);
 #if INCLUDE_CDS

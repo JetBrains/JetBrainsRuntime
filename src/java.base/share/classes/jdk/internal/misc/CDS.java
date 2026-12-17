@@ -31,6 +31,9 @@ import java.io.InputStreamReader;
 import java.io.InputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -39,6 +42,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiPredicate;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
@@ -89,6 +93,123 @@ public class CDS {
     public static boolean isCustomSystemClassLoaderSuppressed() {
         return (configStatus & IS_CUSTOM_SYSTEM_LOADER_SUPPRESSED) != 0;
     }
+
+    // Mutation kinds passed to the guard by the custom system loader.
+    public static final int AOT_LOADER_APPEND = 0;
+    public static final int AOT_LOADER_RESET = 1;
+    public static final int AOT_LOADER_SET_TRANSFORMER = 2;
+
+    static final int AOT_LOADER_BINDING_PROTOCOL = 1;
+    static final String AOT_LOADER_BINDING_METHOD = "jbrAotSystemLoaderBinding";
+    static final int AOT_LOADER_BINDING_RESULT_LENGTH = 7;
+
+    /**
+     * Called after construction of the custom system loader and before it becomes
+     * the system class loader. The binding method installs the guard and returns
+     * the protocol version, profile, search order, parent, bypass packages,
+     * transformer presence, and the same guard.
+     */
+    public static void bindSystemClassLoader(ClassLoader loader, String className) {
+        if (!isAOTClassLoaderBindingApplicable0()) {
+            return;
+        }
+        Class<?> c = loader.getClass();
+        if (!c.getName().equals(className)) {
+            return;
+        }
+        Method m;
+        try {
+            m = c.getMethod(AOT_LOADER_BINDING_METHOD, int.class, BiPredicate.class);
+        } catch (NoSuchMethodException e) {
+            return;
+        } catch (LinkageError e) {
+            declineAOTClassLoaderBinding0("the binding method could not be resolved: " + e);
+            return;
+        }
+        if (m.getDeclaringClass() != c || Modifier.isStatic(m.getModifiers()) || m.getReturnType() != Object[].class) {
+            declineAOTClassLoaderBinding0("the binding method has an unexpected shape: " + m);
+            return;
+        }
+        SystemLoaderGuard guard = new SystemLoaderGuard(loader);
+        Object[] r;
+        try {
+            r = checkBindingResult(m.invoke(loader, AOT_LOADER_BINDING_PROTOCOL, guard), guard);
+        } catch (InvocationTargetException e) {
+            declineAOTClassLoaderBinding0("the binding method failed: " + e.getCause());
+            return;
+        } catch (Throwable t) {
+            declineAOTClassLoaderBinding0("invalid binding result: " + t.getMessage());
+            return;
+        }
+        registerAOTClassLoader0(loader, (String) r[1], (String[]) r[2], (ClassLoader) r[3],
+                                (String[]) r[4], (Boolean) r[5]);
+    }
+
+    private static Object[] checkBindingResult(Object result, SystemLoaderGuard guard) {
+        if (!(result instanceof Object[] r0)) {
+            throw new IllegalStateException("the result is not an Object[]");
+        }
+        Object[] r = r0.clone();
+        if (r.length != AOT_LOADER_BINDING_RESULT_LENGTH) {
+            throw new IllegalStateException("result length " + r.length + ", expected " + AOT_LOADER_BINDING_RESULT_LENGTH);
+        }
+        if (!(r[0] instanceof Integer v) || v != AOT_LOADER_BINDING_PROTOCOL) {
+            throw new IllegalStateException("unsupported protocol version " + r[0]);
+        }
+        if (!(r[1] instanceof String profile) || profile.isEmpty()) {
+            throw new IllegalStateException("profile must be a non-empty String");
+        }
+        r[2] = strings(r[2], "searchOrder", false);
+        if (!(r[3] instanceof ClassLoader)) {
+            throw new IllegalStateException("parent must be a ClassLoader");
+        }
+        r[4] = strings(r[4], "bypassPackages", true);
+        if (!(r[5] instanceof Boolean)) {
+            throw new IllegalStateException("hasTransformer must be a Boolean");
+        }
+        if (r[6] != guard) {
+            throw new IllegalStateException("the result does not confirm the installed guard");
+        }
+        return r;
+    }
+
+    private static String[] strings(Object o, String name, boolean mayBeEmpty) {
+        if (o == null || o.getClass() != String[].class) {
+            throw new IllegalStateException(name + " must be a String[]");
+        }
+        String[] a = ((String[]) o).clone();
+        if (a.length == 0 && !mayBeEmpty) {
+            throw new IllegalStateException(name + " must not be empty");
+        }
+        for (String e : a) {
+            if (e == null || e.isEmpty()) {
+                throw new IllegalStateException(name + " has a null or empty element");
+            }
+        }
+        return a;
+    }
+
+    static final class SystemLoaderGuard implements BiPredicate<Integer, String[]> {
+        private final ClassLoader loader;
+
+        SystemLoaderGuard(ClassLoader loader) {
+            this.loader = loader;
+        }
+
+        @Override
+        public boolean test(Integer kind, String[] newSearchOrder) {
+            return checkAOTClassLoaderMutation0(loader, Objects.requireNonNull(kind),
+                                                newSearchOrder == null ? null : newSearchOrder.clone());
+        }
+    }
+
+    private static native boolean isAOTClassLoaderBindingApplicable0();
+    private static native void declineAOTClassLoaderBinding0(String reason);
+    private static native int registerAOTClassLoader0(ClassLoader loader, String profile, String[] searchOrder,
+                                                     ClassLoader parent, String[] bypassPackages,
+                                                     boolean hasTransformer);
+    private static native boolean checkAOTClassLoaderMutation0(ClassLoader loader, int kind,
+                                                              String[] newSearchOrder);
 
     public static boolean isSingleThreadVM() {
         return isDumpingStaticArchive();

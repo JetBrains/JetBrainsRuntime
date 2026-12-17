@@ -24,6 +24,7 @@
  *
  */
 
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/aotLinkedClassBulkLoader.hpp"
 #include "cds/cds_globals.hpp"
 #include "cds/cdsConfig.hpp"
@@ -814,6 +815,9 @@ jint Threads::create_vm(JavaVMInitArgs* args, bool* canTryAgain) {
   // Cache the system and platform class loaders.
   SystemDictionary::compute_java_loaders(CHECK_JNI_ERR);
 
+  // A cache with AOT-linked classes for the custom system loader requires its registration.
+  AOTCustomSystemLoaderLinker::check_registration(CHECK_JNI_ERR);
+
   // Initiate replay training processing once preloading is over.
   CompileBroker::init_training_replay();
 
@@ -833,6 +837,7 @@ jint Threads::create_vm(JavaVMInitArgs* args, bool* canTryAgain) {
   // Always call even when there are not JVMTI environments yet, since environments
   // may be attached late and JVMTI must track phases of VM execution
   JvmtiExport::enter_live_phase();
+  AOTLinkedClassBulkLoader::set_vm_created();
 
   // Make perfmemory accessible
   PerfMemory::set_accessible(true);

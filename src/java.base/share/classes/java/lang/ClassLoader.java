@@ -1887,7 +1887,9 @@ public abstract class ClassLoader {
                 // custom class loader is only supported to be loaded from unnamed module
                 Constructor<?> ctor = Class.forName(cn, false, builtinLoader)
                                            .getDeclaredConstructor(ClassLoader.class);
-                scl = (ClassLoader) ctor.newInstance(builtinLoader);
+                ClassLoader loader = (ClassLoader) ctor.newInstance(builtinLoader);
+                CDS.bindSystemClassLoader(loader, cn);
+                scl = loader;
             } catch (Exception e) {
                 Throwable cause = e;
                 if (e instanceof InvocationTargetException) {

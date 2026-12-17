@@ -53,6 +53,7 @@
 #include "memory/memRegion.hpp"
 #include "memory/resourceArea.hpp"
 #include "oops/compressedKlass.inline.hpp"
+#include "oops/cpCache.hpp"
 #include "oops/instanceKlass.hpp"
 #include "oops/methodCounters.hpp"
 #include "oops/methodData.hpp"
@@ -828,6 +829,7 @@ void ArchiveBuilder::make_klasses_shareable() {
       InstanceKlass::cast(k)->constants()->remove_unshareable_info();
     }
   }
+  DEBUG_ONLY(ConstantPoolCache::log_verified_system_entries();)
 
   for (int i = 0; i < klasses()->length(); i++) {
     const char* type;

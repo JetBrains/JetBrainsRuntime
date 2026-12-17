@@ -64,6 +64,30 @@ Java_jdk_internal_misc_CDS_dumpDynamicArchive(JNIEnv *env, jclass jcls, jstring 
     JVM_DumpDynamicArchive(env, archiveName);
 }
 
+JNIEXPORT jint JNICALL
+Java_jdk_internal_misc_CDS_registerAOTClassLoader0(JNIEnv *env, jclass ignore, jobject loader,
+                                                 jstring profile, jobjectArray searchOrder,
+                                                 jobject parent, jobjectArray bypassPackages,
+                                                 jboolean hasTransformer) {
+    return JVM_RegisterAOTClassLoader(env, loader, profile, searchOrder, parent, bypassPackages, hasTransformer);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_jdk_internal_misc_CDS_isAOTClassLoaderBindingApplicable0(JNIEnv *env, jclass ignore) {
+    return JVM_IsAOTClassLoaderBindingApplicable(env);
+}
+
+JNIEXPORT void JNICALL
+Java_jdk_internal_misc_CDS_declineAOTClassLoaderBinding0(JNIEnv *env, jclass ignore, jstring reason) {
+    JVM_DeclineAOTClassLoaderBinding(env, reason);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_jdk_internal_misc_CDS_checkAOTClassLoaderMutation0(JNIEnv *env, jclass ignore, jobject loader,
+                                                      jint kind, jobjectArray newSearchOrder) {
+    return JVM_CheckAOTClassLoaderMutation(env, loader, kind, newSearchOrder);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_jdk_internal_misc_CDS_needsClassInitBarrier0(JNIEnv *env, jclass ignore,
                                                 jclass c) {

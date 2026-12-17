@@ -38,6 +38,7 @@
 #include "oops/instanceKlass.hpp"
 #include "oops/klass.inline.hpp"
 #include "oops/trainingData.hpp"
+#include "runtime/atomic.hpp"
 #include "runtime/handles.inline.hpp"
 #include "runtime/java.hpp"
 
@@ -109,10 +110,27 @@ void AOTLinkedClassBulkLoader::exit_on_exception(JavaThread* current) {
     log_error(aot)("Out of memory. Please run with a larger Java heap, current MaxHeapSize = "
                    "%zuM", MaxHeapSize/M);
   } else {
+    // A VM-thrown exception such as StackOverflowError may have no message.
+    oop message = java_lang_Throwable::message(current->pending_exception());
     log_error(aot)("%s: %s", current->pending_exception()->klass()->external_name(),
-                   java_lang_String::as_utf8_string(java_lang_Throwable::message(current->pending_exception())));
+                   message != nullptr ? java_lang_String::as_utf8_string(message) : "(no message)");
   }
-  vm_exit_during_initialization("Unexpected exception when loading aot-linked classes.");
+  exit_on_failure("Unexpected exception when loading aot-linked classes.");
+}
+
+static volatile bool _vm_created = false;
+
+void AOTLinkedClassBulkLoader::set_vm_created() {
+  Atomic::release_store(&_vm_created, true);
+}
+
+void AOTLinkedClassBulkLoader::exit_on_failure(const char* error) {
+  if (!Atomic::load_acquire(&_vm_created)) {
+    vm_exit_during_initialization(error);
+  }
+  tty->print_cr("Error occurred while loading an AOT-linked class after the initialization of the VM");
+  tty->print_cr("%s", error);
+  vm_abort(false);
 }
 
 void AOTLinkedClassBulkLoader::load_classes_in_loader_impl(AOTLinkedClassCategory class_category, oop class_loader_oop, TRAPS) {

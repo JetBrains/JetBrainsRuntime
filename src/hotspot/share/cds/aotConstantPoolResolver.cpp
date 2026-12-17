@@ -24,6 +24,7 @@
 
 #include "cds/aotClassLinker.hpp"
 #include "cds/aotConstantPoolResolver.hpp"
+#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/archiveBuilder.hpp"
 #include "cds/cdsConfig.hpp"
 #include "cds/cds_globals.hpp"
@@ -56,6 +57,10 @@ bool AOTConstantPoolResolver::is_resolution_deterministic(ConstantPool* cp, int 
   } else if (cp->tag_at(cp_index).is_field() ||
              cp->tag_at(cp_index).is_method() ||
              cp->tag_at(cp_index).is_interface_method()) {
+    if (AOTCustomSystemLoaderLinker::is_trained_class(cp->pool_holder()) &&
+        !AOTCustomSystemLoaderLinker::allows_member_entries(cp->pool_holder())) {
+      return false;
+    }
     int klass_cp_index = cp->uncached_klass_ref_index_at(cp_index);
     if (!cp->tag_at(klass_cp_index).is_klass()) {
       // Not yet resolved
@@ -96,6 +101,11 @@ bool AOTConstantPoolResolver::is_class_resolution_deterministic(InstanceKlass* c
       // All super types of ik will be resolved in ik->class_loader() before
       // ik is defined in this loader, so it's safe to archive the resolved klass reference.
       return true;
+    }
+
+    int custom = AOTCustomSystemLoaderLinker::class_resolution_determinism(cp_holder, ik);
+    if (custom >= 0) {
+      return custom == 1;
     }
 
     if (CDSConfig::is_dumping_aot_linked_classes()) {

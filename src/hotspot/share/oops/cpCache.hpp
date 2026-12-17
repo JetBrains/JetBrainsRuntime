@@ -113,6 +113,7 @@ class ConstantPoolCache: public MetaspaceObj {
   void clear_archived_references() NOT_CDS_JAVA_HEAP_RETURN;
 
   inline objArrayOop resolved_references();
+  void clear_resolved_references(ClassLoaderData* data);
   void set_resolved_references(OopHandle s) { _resolved_references = s; }
   Array<u2>* reference_map() const        { return _reference_map; }
   void set_reference_map(Array<u2>* o)    { _reference_map = o; }
@@ -226,6 +227,7 @@ class ConstantPoolCache: public MetaspaceObj {
   void remove_resolved_indy_entries_if_non_deterministic();
   void remove_resolved_method_entries_if_non_deterministic();
   bool can_archive_resolved_method(ConstantPool* src_cp, ResolvedMethodEntry* method_entry);
+  DEBUG_ONLY(static void log_verified_system_entries();)
 #endif
 
   // RedefineClasses support

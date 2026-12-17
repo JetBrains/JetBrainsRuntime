@@ -45,6 +45,8 @@ class FinalImageRecipes {
   static constexpr int HAS_CLASS            = 0x1;
   static constexpr int HAS_FIELD_AND_METHOD = 0x2;
   static constexpr int HAS_INDY             = 0x4;
+  // Defined by the supported custom system loader.
+  static constexpr int DEFINED_BY_CUSTOM_SYSTEM_LOADER = 0x8;
 
   // A list of all the archived classes from the preimage. We want to transfer all of these
   // into the final image.
@@ -55,7 +57,11 @@ class FinalImageRecipes {
   Array<Array<int>*>* _cp_recipes;
   Array<int>* _cp_flags;
 
-  FinalImageRecipes() : _all_klasses(nullptr), _cp_recipes(nullptr), _cp_flags(nullptr) {}
+  // Descriptor recorded during training, or null.
+  Array<char>* _custom_loader_descriptor;
+
+  FinalImageRecipes() : _all_klasses(nullptr), _cp_recipes(nullptr), _cp_flags(nullptr),
+                        _custom_loader_descriptor(nullptr) {}
 
   void* operator new(size_t size) throw();
 

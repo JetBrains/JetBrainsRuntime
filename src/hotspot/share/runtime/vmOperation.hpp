@@ -118,7 +118,8 @@
   template(RendezvousGCThreads)                   \
   template(JFRInitializeCPUTimeSampler)       \
   template(JFRTerminateCPUTimeSampler)        \
-  template(ReinitializeMDO)
+  template(ReinitializeMDO)                   \
+  template(AOTWithdrawRestoredClass)
 
 class Thread;
 class outputStream;
