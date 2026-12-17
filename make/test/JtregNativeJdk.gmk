@@ -66,15 +66,13 @@ ifeq ($(call isTargetOs, windows), true)
       libExplicitAttach.c libImplicitAttach.c \
       exelauncher.c libFDLeaker.c exeFDLeakTester.c \
       libChangeSignalDisposition.c exePrintSignalDisposition.c \
-      libConcNativeFork.c libPipesCloseOnExec.c \
-      libFakeVkIcdTsd.c
+      libConcNativeFork.c libPipesCloseOnExec.c
 
   BUILD_JDK_JTREG_EXECUTABLES_LIBS_exeNullCallerTest := $(LIBCXX)
   BUILD_JDK_JTREG_EXECUTABLES_LIBS_exerevokeall := advapi32.lib
   BUILD_JDK_JTREG_EXECUTABLES_CFLAGS_exeNullCallerTest := /EHsc
 else
   BUILD_JDK_JTREG_LIBRARIES_LDFLAGS_libNativeThread := -pthread
-  BUILD_JDK_JTREG_LIBRARIES_LDFLAGS_libFakeVkIcdTsd := -pthread
 
   # java.lang.foreign tests
   BUILD_JDK_JTREG_LIBRARIES_LDFLAGS_libAsyncStackWalk := -pthread
@@ -117,7 +115,9 @@ endif
 ifeq ($(OPENJDK_TARGET_OS), windows)
   BUILD_JDK_JTREG_LIBRARIES_LIBS_libwindows_touch_robot := user32.lib
   BUILD_JDK_JTREG_EXCLUDE += libtouchscreen_device.c
+  BUILD_JDK_JTREG_EXCLUDE += libFakeVkIcdTsd.c
 else
+  BUILD_JDK_JTREG_LIBRARIES_LDFLAGS_libFakeVkIcdTsd := -pthread
   ifeq ($(OPENJDK_TARGET_OS), linux)
     BUILD_JDK_JTREG_EXCLUDE += libwindows_touch_robot.c
   else
