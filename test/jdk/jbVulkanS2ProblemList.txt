@@ -1,0 +1,5 @@
+#
+# the below tests are not intended to be executed in S2 configurations because
+# the tests contains tags to be launched for various scales including S2
+#
+java/awt/hidpi/properties/HiDPIPropertiesUnixTest.java nobug generic-all
