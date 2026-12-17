@@ -34,6 +34,7 @@
 
 import jdk.test.lib.process.OutputAnalyzer;
 import jdk.test.lib.process.ProcessTools;
+import jtreg.SkippedException;
 
 import java.awt.GraphicsEnvironment;
 import java.awt.Toolkit;
@@ -69,16 +70,14 @@ public class VKProbeUnloadTest {
                 + icd.getAbsolutePath() + "\",\"api_version\":\"1.3.0\"}}\n");
 
         List<String> opts = new ArrayList<>();
-        opts.add("-Dsun.java2d.vulkan=True");          // enabled, verbose
         if (System.getenv("WAYLAND_DISPLAY") != null) {
             opts.add("-Dawt.toolkit.name=WLToolkit");
+            opts.add("-Dsun.java2d.vulkan=True");      // enabled, verbose
         } else if (System.getenv("DISPLAY") != null) {
             opts.add("-Dawt.toolkit.name=XToolkit");
-            opts.add("-Dsun.java2d.vulkan.allowExperimental.XToolkit=true");
-            opts.add("-Dsun.java2d.vulkan.forceOnXWayland=true");
+            opts.add("-Dsun.java2d.vulkan=Force");     // experimental on XToolkit: enabled only by Force; verbose
         } else {
-            System.out.println("Skipped: neither WAYLAND_DISPLAY nor DISPLAY is set");
-            return;
+            throw new SkippedException("neither WAYLAND_DISPLAY nor DISPLAY is set");
         }
         opts.add(VKProbeUnloadTest.class.getName());
         opts.add("child");
@@ -91,8 +90,7 @@ public class VKProbeUnloadTest {
         out.errorTo(System.out);
 
         if (!out.getStderr().contains(LOADED)) {
-            System.out.println("Skipped: the fake ICD was not loaded (no Vulkan loader, or the probe did not run)");
-            return;
+            throw new SkippedException("the fake ICD was not loaded (no Vulkan loader, or the probe did not run)");
         }
         if (out.getExitValue() != 0 || !out.getStdout().contains(SURVIVED)) {
             throw new RuntimeException("The JVM crashed or failed (exit code " + out.getExitValue()
