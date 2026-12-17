@@ -60,8 +60,12 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>after every exit from full screen there must be a live {@code zxdg_toplevel_decoration_v1}
  *     whose last requested mode is server-side ({@code set_mode(2)});</li>
- * <li>no {@code xdg_toplevel} may get a second decoration object: xdg-decoration-unstable-v1
- *     makes creating one after a buffer has been committed a client error;</li>
+ * <li>no {@code xdg_toplevel} may get a decoration object while it still has a live one
+ *     (an {@code already_constructed} error in every version of xdg-decoration-unstable-v1);</li>
+ * <li>if the client bound {@code zxdg_decoration_manager_v1} version 1, no {@code xdg_toplevel}
+ *     may get a second decoration object at all: version 1 makes creating one after a buffer
+ *     has been committed a client error. Version 2 allows it, so a fix that re-creates the
+ *     decoration on leaving full screen is accepted with a version 2 binding;</li>
  * <li>the compositor must not report a protocol error.</li>
  * </ul>
  * The test is skipped when the toolkit is not WLToolkit, when full screen is not supported,
@@ -93,7 +97,8 @@ public class WLFullscreenServerDecoration {
         // Keep the protocol log out of the jtr (it is large), but print what matters.
         List<String> lines = err.lines().toList();
         lines.stream().filter(l -> l.startsWith(MARK) || l.startsWith(SKIP)
-                        || DECOR_LINE.matcher(l).find() || DISPLAY_ERROR.matcher(l).find())
+                        || DECOR_LINE.matcher(l).find() || DECOR_MANAGER_BIND.matcher(l).find()
+                        || DISPLAY_ERROR.matcher(l).find())
                 .forEach(l -> System.out.println("child: " + l));
         System.out.println("child stdout:\n" + out.getStdout());
 
@@ -131,6 +136,9 @@ public class WLFullscreenServerDecoration {
             "->\\s+(\\w+)[@#](\\d+)\\.(\\w+)\\((.*)\\)\\s*$");
     private static final Pattern NEW_ID = Pattern.compile("new id (\\w+)[@#](\\d+)");
     private static final Pattern OBJ_ARG = Pattern.compile("(\\w+)[@#](\\d+)");
+    // e.g. "-> wl_registry#2.bind(23, "zxdg_decoration_manager_v1", 1, new id [unknown]#15)"
+    private static final Pattern DECOR_MANAGER_BIND = Pattern.compile(
+            "->\\s+wl_registry[@#]\\d+\\.bind\\(\\d+,\\s*\"zxdg_decoration_manager_v1\",\\s*(\\d+),");
     private static final Pattern DECOR_LINE = Pattern.compile(
             "->\\s+(zxdg_decoration_manager_v1|zxdg_toplevel_decoration_v1)[@#]");
     private static final Pattern DISPLAY_ERROR = Pattern.compile("wl_display[@#]1\\.error\\(");
@@ -156,6 +164,7 @@ public class WLFullscreenServerDecoration {
         private final Map<String, Decoration> liveDecorations = new HashMap<>();
         private final Map<String, Integer> decorationsPerToplevel = new HashMap<>();
         private final List<Decoration> allDecorations = new ArrayList<>();
+        private int managerVersion = 0;   // version of the zxdg_decoration_manager_v1 binding, 0 = not bound
 
         private String key(String iface, String id) {
             return iface + "#" + id + "/" + generation.getOrDefault(iface + "#" + id, 0);
@@ -178,6 +187,11 @@ public class WLFullscreenServerDecoration {
                     }
                     continue;
                 }
+                Matcher b = DECOR_MANAGER_BIND.matcher(l);
+                if (b.find()) {
+                    managerVersion = Integer.parseInt(b.group(1));
+                    System.out.println("zxdg_decoration_manager_v1 bound with version " + managerVersion);
+                }
                 Matcher m = REQUEST.matcher(l);
                 if (!m.find()) continue;
                 String iface = m.group(1), id = m.group(2), request = m.group(3), argStr = m.group(4);
@@ -192,14 +206,25 @@ public class WLFullscreenServerDecoration {
                         while (a.find()) {
                             if (a.group(1).equals("xdg_toplevel")) toplevel = key("xdg_toplevel", a.group(2));
                         }
+                        if (managerVersion == 0) {
+                            throw new RuntimeException("get_toplevel_decoration without a preceding "
+                                    + "wl_registry.bind of zxdg_decoration_manager_v1 in the log: " + l.trim());
+                        }
+                        String tl = toplevel;
+                        if (liveDecorations.values().stream().anyMatch(d -> d.toplevel != null && d.toplevel.equals(tl))) {
+                            throw new RuntimeException("A decoration object was created for " + toplevel
+                                    + " while it still has a live one (" + l.trim() + "); xdg-decoration-unstable-v1 "
+                                    + "makes this an already_constructed error");
+                        }
                         Decoration d = new Decoration(newKey + " (creation " + generation.get(newKey) + ")", toplevel);
                         liveDecorations.put(key(n.group(1), n.group(2)), d);
                         allDecorations.add(d);
                         int count = decorationsPerToplevel.merge(String.valueOf(toplevel), 1, Integer::sum);
-                        if (count > 1) {
+                        if (count > 1 && managerVersion == 1) {
                             throw new RuntimeException("A second decoration object was created for " + toplevel
-                                    + " (" + l.trim() + "). xdg-decoration-unstable-v1 forbids creating one "
-                                    + "for a toplevel that has already committed a buffer");
+                                    + " (" + l.trim() + "). zxdg_decoration_manager_v1 is bound with version 1, "
+                                    + "which forbids creating one for a toplevel that has already committed a buffer "
+                                    + "(version 2 allows it)");
                         }
                     }
                 }
