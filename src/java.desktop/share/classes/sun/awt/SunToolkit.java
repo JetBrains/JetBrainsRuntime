@@ -140,7 +140,7 @@ public abstract class SunToolkit extends Toolkit
      * By default it's taken from the system. If system value does not
      * fit into int type range, use our own MAX_BUTTONS_SUPPORT value.
      */
-    protected static int numberOfButtons = 0;
+    protected static volatile int numberOfButtons = 0;
 
 
     /* XFree standard mention 24 buttons as maximum:
