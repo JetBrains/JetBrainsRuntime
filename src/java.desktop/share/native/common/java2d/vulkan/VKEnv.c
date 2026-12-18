@@ -70,25 +70,11 @@ static PFN_vkGetInstanceProcAddr vulkanLibOpen() {
     return vkGetInstanceProcAddr;
 }
 
-static void vulkanLibClose() {
-   if (pVulkanLib != NULL) {
-       FreeLibrary(pVulkanLib);
-       pVulkanLib = NULL;
-   }
-}
-
 #else
 
 #include "jvm_md.h"
 #define VULKAN_DLL JNI_LIB_NAME("vulkan")
 #define VULKAN_1_DLL VERSIONED_JNI_LIB_NAME("vulkan", "1")
-
-static void vulkanLibClose() {
-    if (pVulkanLib != NULL) {
-        dlclose(pVulkanLib);
-        pVulkanLib = NULL;
-    }
-}
 
 static PFN_vkGetInstanceProcAddr vulkanLibOpen() {
     if (pVulkanLib == NULL) {
@@ -106,7 +92,8 @@ static PFN_vkGetInstanceProcAddr vulkanLibOpen() {
     if (vkGetInstanceProcAddr == NULL) {
         J2dRlsTraceLn(J2D_TRACE_ERROR,
                       "Vulkan: Failed to get proc address of vkGetInstanceProcAddr from %s", VULKAN_DLL);
-        vulkanLibClose();
+        dlclose(pVulkanLib);
+        pVulkanLib = NULL;
         return NULL;
     }
     return vkGetInstanceProcAddr;
@@ -132,9 +119,7 @@ static void VKEnv_Destroy(VKEnv* vk) {
 
     VKComposites_Destroy(vk->composites);
 
-    if (vk->vkDestroyInstance != NULL) {
-        vk->vkDestroyInstance(vk->instance, NULL);
-    }
+    // Not calling vk->vkDestroyInstance on purpose to avoid crashes, see JBR-10877.
     free(vk);
     J2dRlsTraceLn(J2D_TRACE_INFO, "VKEnv_Destroy");
 }
@@ -457,23 +442,21 @@ Java_sun_java2d_vulkan_VKEnv_initNative(JNIEnv* env, jclass vkenv, jlong platfor
 
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = vulkanLibOpen();
     if (vkGetInstanceProcAddr == NULL) return NULL;
+    // After a successful vulkanLibOpen, the library is never unloaded again to avoid crashes, see JBR-10877.
 
     VKEnv* vk = VKEnv_Create(vkGetInstanceProcAddr, jlong_to_ptr(platformData));
     if (vk == NULL) {
-        vulkanLibClose();
         return NULL;
     }
 
     if (!VKEnv_FindDevices(vk)) {
         VKEnv_Destroy(vk);
-        vulkanLibClose();
         return NULL;
     }
 
     jobjectArray deviceArray = createJavaGPUs(env, vk);
     if (deviceArray == NULL) {
         VKEnv_Destroy(vk);
-        vulkanLibClose();
         return NULL;
     }
 
