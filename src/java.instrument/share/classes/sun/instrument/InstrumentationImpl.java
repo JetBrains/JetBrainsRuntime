@@ -43,6 +43,7 @@ import java.util.Collections;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -680,6 +681,10 @@ public class InstrumentationImpl implements Instrumentation {
             }
             if (indexOfHotswapListenerLocked(l) == -1) {
                 hotswapListeners.add(l);
+                if (hotswapListeners.size() == 1) {
+                    // the VM records instances for $$ha$init() only while a listener is registered
+                    setHotswapListenersPresent0(true);
+                }
             }
         }
     }
@@ -697,12 +702,35 @@ public class InstrumentationImpl implements Instrumentation {
             int index = indexOfHotswapListenerLocked(l);
             if (index >= 0) {
                 hotswapListeners.remove(index);
+                if (hotswapListeners.isEmpty()) {
+                    // nobody would take the pending instances: the VM drops them
+                    setHotswapListenersPresent0(false);
+                }
                 return true;
             } else {
                 return false;
             }
         }
     }
+
+    @JBRApi.Provides("Hotswap#takeInstancesToInitialize")
+    private static Map<Class<?>, Object[]> takeInstancesToInitialize() {
+        return takeInstancesToInitialize0();
+    }
+
+    // Called by the VM from takeInstancesToInitialize0(), which keeps the records if this fails.
+    // records: [Class, Object[], Class, Object[], ...] in the order of recording
+    private static Map<Class<?>, Object[]> toInstanceMap(Object[] records) {
+        Map<Class<?>, Object[]> result = new LinkedHashMap<>();
+        for (int i = 0; i < records.length; i += 2) {
+            result.put((Class<?>) records[i], (Object[]) records[i + 1]);
+        }
+        return result;
+    }
+
+    // Implemented by the VM (enhanced class redefinition).
+    private static native void setHotswapListenersPresent0(boolean present);
+    private static native Map<Class<?>, Object[]> takeInstancesToInitialize0();
 
     public static void callHotswapOnClassesRedefined() {
         List<HotswapListener> copy;

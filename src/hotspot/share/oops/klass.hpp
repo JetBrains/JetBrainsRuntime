@@ -494,7 +494,10 @@ protected:
      RemoveInterface = ModifyInstanceSize << 1,  // A super type of this class is removed.
      RemoveSuperType = RemoveInterface << 1,  // A super type of this class is removed.
      MarkedAsAffected = RemoveSuperType << 1,    // This class has been marked as an affected class.
-     PrimaryRedefine = MarkedAsAffected << 1     // This class is from primary redefinition set
+     PrimaryRedefine = MarkedAsAffected << 1,    // This class is from primary redefinition set
+     // $$ha$init support, both set and cleared within one redefinition safepoint:
+     HaInitDeclared = PrimaryRedefine << 1,      // New class version declaring $$ha$init()V
+     HaInitInstances = HaInitDeclared << 1       // Instances are recorded for $$ha$init (the class or a superclass declares it)
    };
 
   // Compiler support

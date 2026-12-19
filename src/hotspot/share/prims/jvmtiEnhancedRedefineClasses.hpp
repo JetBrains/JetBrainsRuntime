@@ -32,9 +32,49 @@
 #include "memory/resourceArea.hpp"
 #include "oops/objArrayKlass.hpp"
 #include "oops/objArrayOop.hpp"
+#include "oops/oopHandle.hpp"
+#include "utilities/growableArray.hpp"
 #include "gc/shared/gcVMOperations.hpp"
 #include "../../../java.base/unix/native/include/jni_md.h"
 #include "classfile/classFileParserDCEVM.hpp"
+
+//
+// Instances that HotswapAgent initializes by calling $$ha$init()V, see
+// com.jetbrains.Hotswap#takeInstancesToInitialize(). The VM never calls the method.
+//
+// Each instance moved to a new layout is recorded under every primary class in its superclass
+// chain declaring $$ha$init()V; records stay pending until taken. References are OopHandles in
+// Universe::vm_global(). Recorded only while a Hotswap listener is registered.
+class DcevmInstanceInitRecords : AllStatic {
+public:
+  struct Record {
+    OopHandle _mirror;                                // mirror of K, the class declaring $$ha$init
+    GrowableArrayCHeap<OopHandle, mtInternal>* _instances;
+  };
+  typedef GrowableArrayCHeap<Record, mtInternal> Records;
+
+private:
+  static volatile bool _listeners_present;
+  static Records*      _pending;                      // guarded by DcevmInstanceInit_lock
+
+  static void merge(Records* into, Records* from, GrowableArray<OopHandle>* duplicates);
+  static void release_handles(GrowableArray<OopHandle>* handles);
+
+public:
+  static bool listeners_present();
+  // Called when the first listener is added or the last one is removed;
+  // the pending records are dropped with the last listener.
+  static void set_listeners_present(bool present);
+
+  // VM thread, at the safepoint of the redefinition: moves 'recs' into the pending records.
+  static void publish(Records* recs);
+  // Detaches and returns the pending records (nullptr if none).
+  static Records* take();
+  // Puts records returned by take() back, e.g. when the result could not be allocated.
+  static void put_back(Records* recs);
+  // Releases the handles of 'recs' and deletes it.
+  static void release(Records* recs);
+};
 
 //
 // Enhanced class redefiner.
@@ -93,6 +133,12 @@ private:
 
   SymbolSet*                  _removed_interfaces;
 
+  // $$ha$init support, see DcevmInstanceInitRecords.
+  // _ha_init_klasses: primary new class versions declaring $$ha$init()V, in _new_classes order.
+  // _ha_init_candidates: raw oops from the heap walk, one buffer per worker (nullptr if unused).
+  GrowableArrayCHeap<InstanceKlass*, mtInternal> _ha_init_klasses;
+  GrowableArrayCHeap<GrowableArrayCHeap<oop, mtInternal>*, mtInternal>* _ha_init_candidates;
+
   // Performance measurement support. These timers do not cover all
   // the work done for JVM/TI RedefineClasses() but they do cover
   // the heavy lifting.
@@ -130,6 +176,10 @@ private:
   jvmtiError find_class_bytes(InstanceKlass* the_class, const unsigned char **class_bytes, jint *class_byte_count, jboolean *not_changed);
   jvmtiError calculate_redefinition_flags(InstanceKlass* new_class, Old2NewKlassMap* old_2_new_klass_map, int* redefinition_flags);
   void calculate_instance_update_information(Klass* new_version);
+
+  void collect_ha_init_klass(InstanceKlass* new_class, bool primary);
+  bool mark_ha_init_klasses();
+  void record_ha_init_instances();
 
   void rollback();
   static void mark_as_scavengable(nmethod* nm);
@@ -190,5 +240,6 @@ private:
   // Modifiable test must be shared between IsModifiableClass query
   // and redefine implementation
   static bool is_modifiable_class(oop klass_mirror);
+
 };
 #endif // SHARE_VM_PRIMS_JVMTIREDEFINECLASSES2_HPP

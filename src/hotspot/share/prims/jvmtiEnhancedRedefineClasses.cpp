@@ -55,6 +55,15 @@
 #include "prims/methodHandles.hpp"
 #include "runtime/deoptimization.hpp"
 #include "runtime/javaCalls.hpp"
+#include "runtime/atomic.hpp"
+#include "oops/oopHandle.inline.hpp"
+#include "classfile/javaClasses.inline.hpp"
+#include "classfile/vmClasses.hpp"
+#include "classfile/vmSymbols.hpp"
+#include "utilities/resizeableResourceHash.hpp"
+#include "runtime/safepointVerifiers.hpp"
+#include "runtime/mutexLocker.hpp"
+#include "runtime/interfaceSupport.inline.hpp"
 #include "runtime/jniHandles.inline.hpp"
 #include "runtime/relocator.hpp"
 #include "runtime/fieldDescriptor.hpp"
@@ -96,6 +105,7 @@ VM_EnhancedRedefineClasses::VM_EnhancedRedefineClasses(jint class_count, const j
   _new_classes = nullptr;
   _affected_klasses = nullptr;
   _removed_interfaces = nullptr;
+  _ha_init_candidates = nullptr;
   _class_count = class_count;
   _class_defs = class_defs;
   _class_load_kind = class_load_kind;
@@ -535,10 +545,14 @@ private:
   bool _needs_instance_update;
   oop _tmp_obj;
   size_t _tmp_obj_size;
+  // $$ha$init support: instances moved to a new layout are collected into _ha_init_candidates
+  GrowableArrayCHeap<oop, mtInternal>* _ha_init_candidates;
 
 public:
-  ChangePointersObjectClosure(OopIterateClosure *closure, VM_EnhancedRedefineClasses::SymbolSet* removed_interfaces)
-    : _closure(closure), _removed_interfaces(removed_interfaces), _needs_instance_update(false), _tmp_obj(nullptr), _tmp_obj_size(0) {
+  ChangePointersObjectClosure(OopIterateClosure *closure, VM_EnhancedRedefineClasses::SymbolSet* removed_interfaces,
+                              GrowableArrayCHeap<oop, mtInternal>* ha_init_candidates)
+    : _closure(closure), _removed_interfaces(removed_interfaces), _needs_instance_update(false), _tmp_obj(nullptr), _tmp_obj_size(0),
+      _ha_init_candidates(ha_init_candidates) {
     _dcevm_shared_gc = new DcevmSharedGC();
   }
 
@@ -606,6 +620,11 @@ public:
       Klass* new_klass = obj->klass()->new_version();
 
       if (new_klass->update_information() != nullptr) {
+        // The instance gets a new layout. Collect it for $$ha$init; it is turned into a handle
+        // in the same safepoint, see VM_EnhancedRedefineClasses::record_ha_init_instances().
+        if (_ha_init_candidates != nullptr && new_klass->check_redefinition_flag(Klass::HaInitInstances)) {
+          _ha_init_candidates->append(obj);
+        }
         if (obj->size() - obj->size_given_klass(new_klass) != 0) {
           // We need an instance update => set back to old klass
           _needs_instance_update = true;
@@ -634,15 +653,19 @@ private:
   ChangePointersOopClosure<StoreBarrier>* _cl;
   ParallelObjectIterator* _poi;
   VM_EnhancedRedefineClasses::SymbolSet* _removed_interfaces;
+  GrowableArrayCHeap<GrowableArrayCHeap<oop, mtInternal>*, mtInternal>* _ha_init_candidates; // one per worker
   bool _needs_instance_update;
 public:
-  ChangePointersObjectTask(ChangePointersOopClosure<StoreBarrier>* cl, ParallelObjectIterator* poi, VM_EnhancedRedefineClasses::SymbolSet* removed_interfaces)
-    : WorkerTask("IterateObject Closure"), _cl(cl), _poi(poi), _removed_interfaces(removed_interfaces), _needs_instance_update(false) { }
+  ChangePointersObjectTask(ChangePointersOopClosure<StoreBarrier>* cl, ParallelObjectIterator* poi, VM_EnhancedRedefineClasses::SymbolSet* removed_interfaces,
+                           GrowableArrayCHeap<GrowableArrayCHeap<oop, mtInternal>*, mtInternal>* ha_init_candidates)
+    : WorkerTask("IterateObject Closure"), _cl(cl), _poi(poi), _removed_interfaces(removed_interfaces),
+      _ha_init_candidates(ha_init_candidates), _needs_instance_update(false) { }
 
   virtual void work(uint worker_id) {
     ResourceMark rm(Thread::current()); // copy_to_tmp uses resource_allocate_bytes
     HandleMark hm(Thread::current());   // make sure any handles created are deleted
-    ChangePointersObjectClosure objectClosure(_cl, _removed_interfaces);
+    ChangePointersObjectClosure objectClosure(_cl, _removed_interfaces,
+                                              _ha_init_candidates != nullptr ? _ha_init_candidates->at(worker_id) : nullptr);
     _poi->object_iterate(&objectClosure, worker_id);
     _needs_instance_update = _needs_instance_update || objectClosure.needs_instance_update();
   }
@@ -811,16 +834,31 @@ void VM_EnhancedRedefineClasses::doit() {
     }
     Universe::heap()->ensure_parsability(false);
     WorkerThreads* workers = Universe::heap()->safepoint_workers();
-    if (workers != nullptr && workers->active_workers() > 1) {
+    bool parallel = workers != nullptr && workers->active_workers() > 1;
+
+    if (mark_ha_init_klasses()) {
+      int n = parallel ? (int)workers->active_workers() : 1;
+      _ha_init_candidates = new GrowableArrayCHeap<GrowableArrayCHeap<oop, mtInternal>*, mtInternal>(n);
+      for (int i = 0; i < n; i++) {
+        _ha_init_candidates->append(new GrowableArrayCHeap<oop, mtInternal>(16));
+      }
+    }
+
+    if (parallel) {
       ParallelObjectIterator poi(workers->active_workers());
-      ChangePointersObjectTask objectTask(&oopClosure, &poi, _removed_interfaces);
+      ChangePointersObjectTask objectTask(&oopClosure, &poi, _removed_interfaces, _ha_init_candidates);
       workers->run_task(&objectTask);
       needs_instance_update = objectTask.needs_instance_update();
     } else {
-      ChangePointersObjectClosure objectClosure(&oopClosure, _removed_interfaces);
+      ChangePointersObjectClosure objectClosure(&oopClosure, _removed_interfaces,
+                                                _ha_init_candidates != nullptr ? _ha_init_candidates->at(0) : nullptr);
       Universe::heap()->object_iterate(&objectClosure);
       needs_instance_update = objectClosure.needs_instance_update();
     }
+
+    // Turn the collected raw oops into handles before anything can move the objects
+    // (the full GC below compacts the heap and updates the handles).
+    record_ha_init_instances();
 
     root_oops_do(&oopClosureNoBarrier);
 
@@ -1289,6 +1327,8 @@ jvmtiError VM_EnhancedRedefineClasses::load_new_class_versions_single_step(Old2N
     InstanceKlass* new_class = k;
     old_2_new_klass_map->put(the_class, new_class);
     _new_classes->append(new_class);
+    // not_changed: the class is not in _class_defs, it is redefined only because it is affected
+    collect_ha_init_klass(new_class, !not_changed);
 
     if (the_class == vmClasses::Reference_klass()) {
       // must set offset+count to skip field "referent". Look at InstanceRefKlass::update_nonstatic_oop_maps
@@ -1687,6 +1727,312 @@ jvmtiError VM_EnhancedRedefineClasses::find_class_bytes(InstanceKlass* the_class
 
   return JVMTI_ERROR_NONE;
 }
+
+// ------------------------------------------------------------------
+// $$ha$init support, see DcevmInstanceInitRecords.
+// ------------------------------------------------------------------
+
+// Name of the method (descriptor "()V", non-static) that HotswapAgent adds to the new class
+// version to run the initializers of the new fields on an existing instance.
+#define HA_INSTANCE_INIT_NAME "$$ha$init"
+
+// Adds a primary new class version declaring $$ha$init()V to _ha_init_klasses.
+void VM_EnhancedRedefineClasses::collect_ha_init_klass(InstanceKlass* new_class, bool primary) {
+  TempNewSymbol name = SymbolTable::probe(HA_INSTANCE_INIT_NAME, (int)strlen(HA_INSTANCE_INIT_NAME));
+  if (name == nullptr ||
+      new_class->find_local_method(name, vmSymbols::void_method_signature(),
+                                   Klass::OverpassLookupMode::skip,
+                                   Klass::StaticLookupMode::skip,
+                                   Klass::PrivateLookupMode::find) == nullptr) {
+    return;
+  }
+  if (!primary) {
+    // Same bytes again, the method is left over from an earlier redefinition: calling it would
+    // reinitialize fields that already hold data. Instances are still recorded under a primary superclass.
+    log_debug(redefine, class, load)("%s is redefined only implicitly, ignoring its " HA_INSTANCE_INIT_NAME "()V", new_class->external_name());
+    return;
+  }
+  log_debug(redefine, class, load)("%s declares " HA_INSTANCE_INIT_NAME "()V", new_class->external_name());
+  _ha_init_klasses.append(new_class);
+}
+
+// Before the heap walk: set mark HaInitDeclared on _ha_init_klasses, mark HaInitInstances also on their subclasses.
+// Returns true if any class was marked. Cleared by record_ha_init_instances().
+bool VM_EnhancedRedefineClasses::mark_ha_init_klasses() {
+  if (_ha_init_klasses.is_empty()) {
+    return false;
+  }
+  if (!DcevmInstanceInitRecords::listeners_present()) {
+    log_debug(redefine, class, load)("no Hotswap listener, not recording instances for " HA_INSTANCE_INIT_NAME);
+    return false;
+  }
+  for (int i = 0; i < _ha_init_klasses.length(); i++) {
+    _ha_init_klasses.at(i)->set_redefinition_flag(Klass::HaInitDeclared | Klass::HaInitInstances);
+  }
+  // All subclasses of a redefined class are redefined as well, and _new_classes lists
+  // superclasses first: the superclass is already marked.
+  for (int i = 0; i < _new_classes->length(); i++) {
+    InstanceKlass* ik = _new_classes->at(i);
+    if (ik->super() != nullptr && ik->super()->check_redefinition_flag(Klass::HaInitInstances)) {
+      ik->set_redefinition_flag(Klass::HaInitInstances);
+    }
+  }
+  return true;
+}
+
+// Right after the heap walk, while its raw oops are still valid: turns them into OopHandles
+// (GC roots), which survive the full GC of the redefinition and every later GC.
+void VM_EnhancedRedefineClasses::record_ha_init_instances() {
+  if (_ha_init_candidates == nullptr) {
+    return;
+  }
+  ResourceMark rm;
+  // The classes declaring $$ha$init()V, in the order of _new_classes: superclasses come first
+  const GrowableArrayCHeap<InstanceKlass*, mtInternal>& klasses = _ha_init_klasses;
+  int klass_count = klasses.length();
+  // instances per class of 'klasses'
+  GrowableArray<GrowableArrayCHeap<OopHandle, mtInternal>*> instances(klass_count, klass_count, nullptr);
+  int count = 0;
+
+  for (int w = 0; w < _ha_init_candidates->length(); w++) {
+    GrowableArrayCHeap<oop, mtInternal>* candidates = _ha_init_candidates->at(w);
+    for (int i = 0; i < candidates->length(); i++) {
+      oop obj = candidates->at(i);
+      // The instance has either its new class already, or it keeps its old class until the full GC.
+      Klass* new_klass = obj->klass()->newest_version();
+      bool kept_alive = false;
+      for (Klass* k = new_klass; k != nullptr; k = k->super()) {
+        if (!k->check_redefinition_flag(Klass::HaInitDeclared)) {
+          continue;
+        }
+        int ki = klasses.find((InstanceKlass*)k);
+        assert(ki >= 0, "marked class must be a new class version");
+        if (!kept_alive) {
+          // The handle is a new strong root: let a concurrent marking (G1) know about the object.
+          Universe::heap()->keep_alive(obj);
+          kept_alive = true;
+        }
+        if (instances.at(ki) == nullptr) {
+          instances.at_put(ki, new GrowableArrayCHeap<OopHandle, mtInternal>(16));
+        }
+        instances.at(ki)->append(OopHandle(Universe::vm_global(), obj));
+        count++;
+      }
+    }
+    delete candidates;
+  }
+  delete _ha_init_candidates;
+  _ha_init_candidates = nullptr;
+
+  // The HaInit* flags must not outlive this redefinition: the flags of a class are merged into its
+  // subclasses when they are redefined later
+  for (int i = 0; i < _new_classes->length(); i++) {
+    _new_classes->at(i)->clear_redefinition_flag(Klass::HaInitDeclared | Klass::HaInitInstances);
+  }
+
+  DcevmInstanceInitRecords::Records* recs = nullptr;
+  for (int ki = 0; ki < klass_count; ki++) {
+    if (instances.at(ki) != nullptr) {
+      if (recs == nullptr) {
+        recs = new DcevmInstanceInitRecords::Records(klass_count);
+      }
+      DcevmInstanceInitRecords::Record r;
+      r._mirror = OopHandle(Universe::vm_global(), klasses.at(ki)->java_mirror());
+      r._instances = instances.at(ki);
+      recs->append(r);
+    }
+  }
+  log_debug(redefine, class, load)("Recorded %d instance(s) for " HA_INSTANCE_INIT_NAME, count);
+  if (recs != nullptr) {
+    // Java threads stay stopped until the end of doit(), the listeners run after it.
+    DcevmInstanceInitRecords::publish(recs);
+  }
+}
+
+volatile bool DcevmInstanceInitRecords::_listeners_present = false;
+DcevmInstanceInitRecords::Records* DcevmInstanceInitRecords::_pending = nullptr;
+
+bool DcevmInstanceInitRecords::listeners_present() {
+  return Atomic::load_acquire(&_listeners_present);
+}
+
+void DcevmInstanceInitRecords::set_listeners_present(bool present) {
+  Records* dropped = nullptr;
+  {
+    MutexLocker ml(DcevmInstanceInit_lock, Mutex::_no_safepoint_check_flag);
+    Atomic::release_store(&_listeners_present, present);
+    if (!present) {
+      dropped = _pending;
+      _pending = nullptr;
+    }
+  }
+  release(dropped);
+}
+
+// The class of a record. A record of a class redefined later is keyed by its newest version.
+static Klass* record_klass(const DcevmInstanceInitRecords::Record& r) {
+  return java_lang_Class::as_Klass(r._mirror.resolve())->newest_version();
+}
+
+static unsigned oop_address_hash(const uintptr_t& addr) {
+  return (unsigned)(addr >> LogMinObjAlignmentInBytes);
+}
+
+// Appends the records of 'from' to 'into', merging records of the same class without
+// duplicate instances. Consumes 'from'; handles that are not needed any more are added to
+// 'duplicates', to be released outside of the lock. Compares object addresses, so no GC may
+// run meanwhile: the caller holds DcevmInstanceInit_lock (no safepoint check).
+void DcevmInstanceInitRecords::merge(Records* into, Records* from, GrowableArray<OopHandle>* duplicates) {
+  NoSafepointVerifier nsv;
+  ResourceMark rm;
+  for (int i = 0; i < from->length(); i++) {
+    Record& src = from->at(i);
+    Klass* k = record_klass(src);
+    int j = 0;
+    while (j < into->length() && record_klass(into->at(j)) != k) {
+      j++;
+    }
+    if (j == into->length()) {
+      into->append(src);
+      continue;
+    }
+    GrowableArrayCHeap<OopHandle, mtInternal>* dst = into->at(j)._instances;
+    typedef ResizeableResourceHashtable<uintptr_t, bool, AnyObj::RESOURCE_AREA, mtInternal, oop_address_hash> AddressSet;
+    AddressSet present(1024, 1 << 24);
+    for (int n = 0; n < dst->length(); n++) {
+      present.put(cast_from_oop<uintptr_t>(dst->at(n).resolve()), true);
+      present.maybe_grow();
+    }
+    for (int n = 0; n < src._instances->length(); n++) {
+      OopHandle h = src._instances->at(n);
+      bool added = false;
+      present.put_if_absent(cast_from_oop<uintptr_t>(h.resolve()), true, &added);
+      if (added) {
+        present.maybe_grow();
+        dst->append(h);
+      } else {
+        duplicates->append(h);
+      }
+    }
+    duplicates->append(src._mirror);
+    delete src._instances;
+  }
+  delete from;
+}
+
+void DcevmInstanceInitRecords::release_handles(GrowableArray<OopHandle>* handles) {
+  for (int i = 0; i < handles->length(); i++) {
+    handles->at(i).release(Universe::vm_global());
+  }
+}
+
+void DcevmInstanceInitRecords::publish(Records* recs) {
+  GrowableArray<OopHandle> duplicates(16, mtInternal);
+  {
+    MutexLocker ml(DcevmInstanceInit_lock, Mutex::_no_safepoint_check_flag);
+    if (!listeners_present()) {
+      // The last listener has been removed during the redefinition.
+    } else if (_pending == nullptr) {
+      _pending = recs;
+      recs = nullptr;
+    } else {
+      merge(_pending, recs, &duplicates);
+      recs = nullptr;
+    }
+  }
+  release_handles(&duplicates);
+  release(recs);
+}
+
+DcevmInstanceInitRecords::Records* DcevmInstanceInitRecords::take() {
+  MutexLocker ml(DcevmInstanceInit_lock, Mutex::_no_safepoint_check_flag);
+  Records* recs = _pending;
+  _pending = nullptr;
+  return recs;
+}
+
+void DcevmInstanceInitRecords::put_back(Records* recs) {
+  if (recs == nullptr) {
+    return;
+  }
+  GrowableArray<OopHandle> duplicates(16, mtInternal);
+  {
+    MutexLocker ml(DcevmInstanceInit_lock, Mutex::_no_safepoint_check_flag);
+    if (!listeners_present()) {
+      // dropped below
+    } else {
+      // 'recs' are older than the records published meanwhile: keep them first
+      if (_pending != nullptr) {
+        merge(recs, _pending, &duplicates);
+      }
+      _pending = recs;
+      recs = nullptr;
+    }
+  }
+  release_handles(&duplicates);
+  release(recs);
+}
+
+void DcevmInstanceInitRecords::release(Records* recs) {
+  if (recs == nullptr) {
+    return;
+  }
+  for (int i = 0; i < recs->length(); i++) {
+    Record& r = recs->at(i);
+    r._mirror.release(Universe::vm_global());
+    for (int n = 0; n < r._instances->length(); n++) {
+      r._instances->at(n).release(Universe::vm_global());
+    }
+    delete r._instances;
+  }
+  delete recs;
+}
+
+// Natives of sun.instrument.InstrumentationImpl (com.jetbrains.Hotswap implementation),
+// bound in NativeLookup::lookup_special_native.
+
+JVM_ENTRY(void, JVM_DcevmSetHotswapListenersPresent(JNIEnv* env, jclass cls, jboolean present))
+  DcevmInstanceInitRecords::set_listeners_present(present == JNI_TRUE);
+JVM_END
+
+// Returns the map built by InstrumentationImpl.toInstanceMap() from [Class, Object[], Class, Object[], ...]
+// in the order of recording. The records are released only after the map is complete, any exception
+// puts them back.
+JVM_ENTRY(jobject, JVM_DcevmTakeInstancesToInitialize(JNIEnv* env, jclass cls))
+  DcevmInstanceInitRecords::Records* recs = DcevmInstanceInitRecords::take();
+  int n = (recs == nullptr) ? 0 : recs->length();
+  objArrayOop res = oopFactory::new_objArray(vmClasses::Object_klass(), 2 * n, THREAD);
+  if (HAS_PENDING_EXCEPTION) {
+    DcevmInstanceInitRecords::put_back(recs);
+    return nullptr;
+  }
+  objArrayHandle result(THREAD, res);
+  for (int i = 0; i < n; i++) {
+    DcevmInstanceInitRecords::Record& r = recs->at(i);
+    objArrayOop instances = oopFactory::new_objArray(vmClasses::Object_klass(), r._instances->length(), THREAD);
+    if (HAS_PENDING_EXCEPTION) {
+      DcevmInstanceInitRecords::put_back(recs);
+      return nullptr;
+    }
+    for (int j = 0; j < r._instances->length(); j++) {
+      instances->obj_at_put(j, r._instances->at(j).resolve());
+    }
+    result->obj_at_put(2 * i, record_klass(r)->java_mirror());
+    result->obj_at_put(2 * i + 1, instances);
+  }
+  JavaValue map(T_OBJECT);
+  InstanceKlass* impl = InstanceKlass::cast(java_lang_Class::as_Klass(JNIHandles::resolve_non_null(cls)));
+  TempNewSymbol to_map_name = SymbolTable::new_symbol("toInstanceMap");
+  TempNewSymbol to_map_signature = SymbolTable::new_symbol("([Ljava/lang/Object;)Ljava/util/Map;");
+  JavaCalls::call_static(&map, impl, to_map_name, to_map_signature, result, THREAD);
+  if (HAS_PENDING_EXCEPTION) {
+    DcevmInstanceInitRecords::put_back(recs);
+    return nullptr;
+  }
+  Handle map_handle(THREAD, map.get_oop());
+  DcevmInstanceInitRecords::release(recs);
+  return JNIHandles::make_local(THREAD, map_handle());
+JVM_END
 
 // Calculate difference between non static fields of old and new class and store the info into new class:
 //     instanceKlass->store_update_information

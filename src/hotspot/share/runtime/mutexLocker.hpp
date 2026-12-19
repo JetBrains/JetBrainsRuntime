@@ -106,6 +106,7 @@ extern Mutex*   PerfDataMemAlloc_lock;           // a lock on the allocator for 
 extern Mutex*   PerfDataManager_lock;            // a long on access to PerfDataManager resources
 
 extern Mutex* EnhancedRedefineClasses_lock;      // locks classes from parallel enhanced redefinition
+extern Mutex* DcevmInstanceInit_lock;            // guards the pending $$ha$init instances of enhanced redefinition
 
 extern Mutex*   FreeList_lock;                   // protects the free region list during safepoints
 extern Mutex*   OldSets_lock;                    // protects the old region sets

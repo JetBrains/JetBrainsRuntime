@@ -207,6 +207,10 @@ extern "C" {
   void JNICALL JVM_RegisterPerfMethods(JNIEnv *env, jclass perfclass);
   void JNICALL JVM_RegisterWhiteBoxMethods(JNIEnv *env, jclass wbclass);
   void JNICALL JVM_RegisterVectorSupportMethods(JNIEnv *env, jclass vsclass);
+#if INCLUDE_JVMTI
+  void JNICALL JVM_DcevmSetHotswapListenersPresent(JNIEnv *env, jclass cls, jboolean present);
+  jobject JNICALL JVM_DcevmTakeInstancesToInitialize(JNIEnv *env, jclass cls);
+#endif
 #if INCLUDE_JVMCI
   jobject  JNICALL JVM_GetJVMCIRuntime(JNIEnv *env, jclass c);
   jlong    JNICALL JVM_ReadSystemPropertiesInfo(JNIEnv *env, jclass c, jintArray offsets);
@@ -236,6 +240,11 @@ static JNINativeMethod lookup_special_native_methods[] = {
   { CC"Java_jdk_jfr_internal_JVM_registerNatives",                 nullptr, FN_PTR(jfr_register_natives)            },
 #endif
   { CC"Java_jdk_internal_misc_ScopedMemoryAccess_registerNatives", nullptr, FN_PTR(JVM_RegisterJDKInternalMiscScopedMemoryAccessMethods) },
+#if INCLUDE_JVMTI
+  // com.jetbrains.Hotswap support of enhanced class redefinition (DCEVM)
+  { CC"Java_sun_instrument_InstrumentationImpl_setHotswapListenersPresent0", nullptr, FN_PTR(JVM_DcevmSetHotswapListenersPresent) },
+  { CC"Java_sun_instrument_InstrumentationImpl_takeInstancesToInitialize0",  nullptr, FN_PTR(JVM_DcevmTakeInstancesToInitialize) },
+#endif
 };
 
 static address lookup_special_native(const char* jni_name) {

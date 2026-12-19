@@ -111,6 +111,7 @@ Mutex*   Uncommit_lock                = nullptr;
 Monitor* RootRegionScan_lock          = nullptr;
 
 Mutex* EnhancedRedefineClasses_lock   = nullptr;
+Mutex* DcevmInstanceInit_lock        = nullptr;
 Mutex*   Management_lock              = nullptr;
 Monitor* MonitorDeflation_lock        = nullptr;
 Monitor* Service_lock                 = nullptr;
@@ -260,6 +261,7 @@ void mutex_init() {
   MUTEX_DEFN(InitCompleted_lock              , PaddedMonitor, nosafepoint);
   MUTEX_DEFN(Notify_lock                     , PaddedMonitor, safepoint, true);
   MUTEX_DEFN(EnhancedRedefineClasses_lock    , PaddedMutex  , safepoint); // for ensuring that class redefinition is not done in parallel
+  MUTEX_DEFN(DcevmInstanceInit_lock          , PaddedMutex  , nosafepoint); // pending $$ha$init instances of enhanced redefinition
 
   MUTEX_DEFN(JfieldIdCreation_lock           , PaddedMutex  , safepoint);
 

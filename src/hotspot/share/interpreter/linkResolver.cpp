@@ -1070,7 +1070,9 @@ void LinkResolver::resolve_field(fieldDescriptor& fd,
                                                      !fd.is_static() &&
                                                      !m->is_object_initializer());
 
-        if (!AllowEnhancedClassRedefinition || !m->name()->equals("$$ha$clinit")) {
+        bool ha_init = AllowEnhancedClassRedefinition &&
+                       m->name()->equals(fd.is_static() ? "$$ha$clinit" : "$$ha$init");
+        if (!ha_init) {
           if (is_initialized_static_final_update || is_initialized_instance_final_update) {
             ResourceMark rm(THREAD);
             stringStream ss;
