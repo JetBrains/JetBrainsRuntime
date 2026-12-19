@@ -1,0 +1,1 @@
+jb/java/awt/Focus/RequestFocusInParent.java                                         JBR-5715 windows-all
