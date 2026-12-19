@@ -57,6 +57,7 @@
 #include "runtime/statSampler.hpp"
 #include "runtime/stubRoutines.hpp"
 #include "runtime/threadCritical.hpp"
+#include "runtime/thread.inline.hpp"
 #include "runtime/threads.hpp"
 #include "runtime/timer.hpp"
 #include "services/attachListener.hpp"
@@ -968,6 +969,18 @@ bool os::dll_address_to_library_name(address addr, char* buf,
 // same architecture as Hotspot is running on
 
 void *os::Bsd::dlopen_helper(const char *filename, int mode) {
+#if defined(__APPLE__) && defined(AARCH64)
+  // See JDK-8326663 for the dyld and MAP_JIT interaction.
+  // dyld may change the per-thread MAP_JIT write protection while loading an
+  // image. Keep the native loader in execute mode, then restore HotSpot's
+  // tracked mode when dlopen() returns.
+  Thread* current = Thread::current_or_null();
+  WXMode old_wx_mode = WXExec;
+  if (current != nullptr) {
+    old_wx_mode = current->enable_wx(WXExec);
+  }
+#endif
+
 #ifndef IA32
   // Save and restore the floating-point environment around dlopen().
   // There are known cases where global library initialization sets
@@ -988,6 +1001,12 @@ void *os::Bsd::dlopen_helper(const char *filename, int mode) {
 #endif // IA32
 
   void * result= ::dlopen(filename, RTLD_LAZY);
+
+#if defined(__APPLE__) && defined(AARCH64)
+  if (current != nullptr) {
+    current->enable_wx(old_wx_mode);
+  }
+#endif
 
 #ifndef IA32
   if (result  != nullptr && ! IEEE_subnormal_handling_OK()) {
