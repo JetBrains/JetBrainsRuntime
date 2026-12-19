@@ -219,35 +219,44 @@ public class FunctionalityCheck {
 
         for (int i = 0; i < buttonTypes.length; i++) {
             mousePressed = false;
-            if(isOel7orLater) {
-                SystemTrayIconHelper.openTrayIfNeeded(robot);
-                robot.mouseMove(iconPosition.x, iconPosition.y);
-                robot.click(buttonTypes[i]);
-            } else {
-                robot.mousePress(buttonTypes[i]);
-            }
+            boolean buttonPressed = false;
+            try {
+                if(isOel7orLater) {
+                    SystemTrayIconHelper.openTrayIfNeeded(robot);
+                    robot.mouseMove(iconPosition.x, iconPosition.y);
+                    robot.click(buttonTypes[i]);
+                } else {
+                    robot.mousePress(buttonTypes[i]);
+                    buttonPressed = true;
+                }
 
-            if (! mousePressed) {
-                synchronized (pressLock) {
-                    try {
-                        pressLock.wait(6000);
-                    } catch (Exception e) {
+                if (! mousePressed) {
+                    synchronized (pressLock) {
+                        try {
+                            pressLock.wait(6000);
+                        } catch (Exception e) {
+                        }
                     }
                 }
-            }
-            if (! mousePressed)
-                if (! SystemTrayIconHelper.skip(buttonTypes[i]) )
-                    throw new RuntimeException("FAIL: mousePressed not triggered when " +
-                            buttonNames[i] + " pressed");
+                if (! mousePressed)
+                    if (! SystemTrayIconHelper.skip(buttonTypes[i]) )
+                        throw new RuntimeException("FAIL: mousePressed not triggered when " +
+                                buttonNames[i] + " pressed");
 
-            mouseReleased = false;
-            mouseClicked = false;
-            if(isOel7orLater) {
-                SystemTrayIconHelper.openTrayIfNeeded(robot);
-                robot.mouseMove(iconPosition.x, iconPosition.y);
-                robot.click(buttonTypes[i]);
-            } else {
-                robot.mouseRelease(buttonTypes[i]);
+                mouseReleased = false;
+                mouseClicked = false;
+                if(isOel7orLater) {
+                    SystemTrayIconHelper.openTrayIfNeeded(robot);
+                    robot.mouseMove(iconPosition.x, iconPosition.y);
+                    robot.click(buttonTypes[i]);
+                } else {
+                    buttonPressed = false;
+                    robot.mouseRelease(buttonTypes[i]);
+                }
+            } finally {
+                if (buttonPressed) {
+                    robot.mouseRelease(buttonTypes[i]);
+                }
             }
             if (! mouseReleased) {
                 synchronized (releaseLock) {
