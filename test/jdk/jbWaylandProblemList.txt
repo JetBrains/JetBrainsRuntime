@@ -17,6 +17,7 @@ java/awt/Toolkit/RealSync/RealSyncOnEDT.java JBR-9561 linux-all
 
 javax/swing/JComponent/6989617/bug6989617.java JBR-8796 ubuntu-22.04-aarch64,ubuntu-22.04-x64,ubuntu-24.04-aarch64,ubuntu-24.04-x64
 javax/swing/JDesktopPane/TestDesktopManagerNPE.java JBR-8449 linux-x64
+javax/swing/GraphicsConfigNotifier/StalePreferredSize.java JBR-7269 linux-all
 javax/swing/GraphicsConfigNotifier/TestMultiScreenGConfigNotify.java JBR-8266 linux-x64
 javax/swing/InputVerifier/VerifyTarget/VerifyTargetTest.java JBR-7520,JBR-9320 fedora-gnome,arch-gnome
 javax/swing/JButton/SwingButtonResizeTestWithOpenGL.java#id0 JBR-7928,JBR-9341 ubuntu-22.04-aarch64,ubuntu-22.04-x64,arch-gnome

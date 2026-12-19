@@ -57,6 +57,7 @@ java/awt/Mouse/TitleBarDoubleClick/TitleBarDoubleClick.java JBR-7309 fedora-gnom
 java/awt/MouseInfo/ContainerResizeMousePositionTest.java JBR-7881,JBR-7915,JBR-8746 macosx-all,linux-all
 java/awt/PopupMenu/PopupMenuLocation.java 8238720,JBR-7035,JBR-8726 windows-all,macosx-all,linux-all
 java/awt/Robot/ScreenCaptureRobotTest.java#id0 JBR-8784 macosx-all
+java/awt/Scrollbar/ScrollbarCtrlClickTest.java JBR-10907 fedora-44-kde
 java/awt/Scrollbar/UnitIncrementTest.java JBR-8733 windows-all
 java/awt/TextArea/ScrollbarIntersectionTest/ScrollbarIntersectionTest.java 8253184,JBR-9387 windows-all,fedora-42-x64-plasma,fedora-42-x64-kde
 java/awt/TextField/GetTextTest/GetTextTest.java JBR-8734 windows-all

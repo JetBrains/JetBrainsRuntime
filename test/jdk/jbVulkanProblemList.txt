@@ -28,6 +28,7 @@ javax/swing/JFormattedTextField/bug4741926.java JBR-9321 arch-gnome
 javax/swing/JPasswordField/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
 javax/swing/JSpinner/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
 javax/swing/InputVerifier/VerifyTarget/VerifyTargetTest.java JBR-9320 arch-gnome
+javax/swing/PopupFactory/8048506/bug8048506.java JBR-10832 ubuntu-24.04-aarch64
 javax/swing/system/6799345/TestShutdown.java JBR-10801 linux-all
 javax/swing/text/html/8031109/bug8031109.java JBR-10847 ubuntu-22.04-aarch64,ubuntu-22.04-x64,ubuntu-24.04-aarch64,ubuntu-24.04-x64
 javax/swing/text/View/8015853/bug8015853.java JBR-9561 linux-all
