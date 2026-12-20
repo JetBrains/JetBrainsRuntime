@@ -141,7 +141,9 @@ public class ScaleParamsOOB extends Panel {
                                    Integer.toHexString(actual) +
                                    ")");
                     // log edge pixel differences, but don't fail the test.
-                    if ((x == ax1) || (x == ax2) || (y == ay1) || (y == ay2)) {
+                    // The capture may blur one pixel on both sides of an
+                    // edge, e.g. on scaled displays.
+                    if (isNearEdge(x, ax1, ax2) || isNearEdge(y, ay1, ay2)) {
                         System.err.println(msg);
                     } else {
                         saveImage(bi);
@@ -150,6 +152,11 @@ public class ScaleParamsOOB extends Panel {
                 }
             }
         }
+    }
+
+    private static boolean isNearEdge(int v, int min, int max) {
+        // min is the first pixel inside the region, max is the first one after it
+        return v == min - 1 || v == min || v == max - 1 || v == max;
     }
 
     private static void createAndShowGUI() {
@@ -167,6 +174,10 @@ public class ScaleParamsOOB extends Panel {
 
         EventQueue.invokeAndWait(() -> createAndShowGUI());
 
+        robot.waitForIdle();
+        // The screen capture includes the mouse cursor: move it off the frame.
+        Rectangle bounds = frame.getBounds();
+        robot.mouseMove(bounds.x + bounds.width + 20, bounds.y + bounds.height + 20);
         robot.waitForIdle();
         robot.delay(2000);
 
