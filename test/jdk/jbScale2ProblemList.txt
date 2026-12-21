@@ -50,6 +50,7 @@ java/awt/Mixing/AWT_Mixing/JGlassPaneMoveOverlapping.java JBR-6134 windows-all
 java/awt/Mixing/MixingOnDialog.java JBR-6134 windows-all
 java/awt/Modal/BlockedMouseInputTest2.java JBR-6090 windows-all
 java/awt/Modal/FileDialog/FileDialogAppModal1Test.java 7186009,8253184,JBR-10907 macosx-all,windows-all,fedora-kde
+java/awt/Modal/FileDialog/FileDialogAppModal2Test.java JBR-10907 fedora-44-kde
 java/awt/Mouse/MouseEnterExitTest.java JBR-8096 linux-all,windows-all
 java/awt/Mouse/TitleBarDoubleClick/TitleBarDoubleClick.java JBR-7309 fedora-42-gnome,fedora-kde
 java/awt/MouseInfo/ContainerResizeMousePositionTest.java JBR-7881,JBR-7915,JBR-8746 macosx-all,linux-all

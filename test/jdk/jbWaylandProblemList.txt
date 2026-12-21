@@ -17,8 +17,11 @@ javax/swing/JButton/SwingButtonResizeTestWithOpenGL.java#id0 JBR-7928,JBR-9341 u
 javax/swing/JButton/SwingButtonResizeTestWithOpenGL.java#id2 JBR-7928 ubuntu-22.04-x64,ubuntu-22.04-aarch64,ubuntu-24.04-aarch64,ubuntu-24.04-x64,fedora-gnome,fedora-kde
 javax/swing/JEditorPane/JEditorPaneFontFallback.java JBR-8305 linux-all
 javax/swing/JFormattedTextField/bug4741926.java JBR-7530,JBR-9321 linux-all,arch-gnome
+javax/swing/JFormattedTextField/TestSelectedTextBackgroundColor.java JBR-9737 linux-all
 javax/swing/JOptionPane/8081019/bug8081019.java JBR-9561 linux-all
 javax/swing/JPasswordField/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
 javax/swing/JSpinner/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
 javax/swing/PopupFactory/8048506/bug8048506.java JBR-10832 linux-all
 javax/swing/system/6799345/TestShutdown.java JBR-9554 linux-all
+
+jb/javax/swing/wayland/WLPopupLocation.java JBR-10659 linux-all

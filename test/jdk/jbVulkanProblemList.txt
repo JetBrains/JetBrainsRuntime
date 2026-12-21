@@ -19,6 +19,7 @@ javax/swing/JButton/SwingButtonResizeTestWithOpenGL.java#id0 JBR-7928,JBR-9341 u
 javax/swing/JButton/SwingButtonResizeTestWithOpenGL.java#id2 JBR-7928 ubuntu-22.04-x64,ubuntu-22.04-aarch64,ubuntu-24.04-aarch64,ubuntu-24.04-x64,fedora-gnome,fedora-kde
 javax/swing/JEditorPane/JEditorPaneFontFallback.java JBR-8305 linux-all
 javax/swing/JFormattedTextField/bug4741926.java JBR-9321 arch-gnome
+javax/swing/JFormattedTextField/TestSelectedTextBackgroundColor.java JBR-9737 linux-all
 javax/swing/JOptionPane/8081019/bug8081019.java JBR-9561 linux-all
 javax/swing/JPasswordField/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
 javax/swing/JSpinner/TestSelectedTextBackgroundColor.java JBR-9277 arch-gnome
@@ -32,4 +33,7 @@ jb/java/awt/wayland/vulkan/ClipRenderTest.java JBR-10160 ubuntu-24.04-aarch64,ub
 jb/java/awt/wayland/vulkan/ImageTransformTest.java JBR-10160 ubuntu-24.04-aarch64,ubuntu-24.04-x64,fedora-42-gnome,fedora-kde
 jb/java/awt/wayland/vulkan/RobotGetPixelTest.java JBR-10160 ubuntu-24.04-aarch64,ubuntu-24.04-x64,fedora-42-gnome,fedora-kde
 jb/java/awt/wayland/vulkan/RobotGetPixelsTest.java JBR-10160 ubuntu-24.04-aarch64,ubuntu-24.04-x64,fedora-42-gnome,fedora-kde
+jb/java/awt/wayland/vulkan/VulkanColorGlyphTest.java JBR-10955 fedora-gnome,fedora-kde
 jb/java/awt/wayland/vulkan/VulkanMaskFillTest.java JBR-10160 ubuntu-24.04-aarch64,ubuntu-24.04-x64,fedora-42-gnome,fedora-kde
+
+jb/javax/swing/wayland/WLPopupLocation.java JBR-10659 linux-all

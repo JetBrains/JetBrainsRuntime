@@ -869,6 +869,10 @@ java/net/DatagramSocket/DatagramSocketExample.java              8144003,JBR-8455
 java/net/DatagramSocket/DatagramSocketMulticasting.java         8144003,JBR-8455,JBR-8456,8308807,JBR-9229 macosx-all,aix-ppc64,fedora-kde
 
 java/net/httpclient/ConcurrentResponses.java JBR-8827 windows-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#async 8393427 macosx-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#async-proxy 8393427 macosx-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#sync 8393427 macosx-aarch64
+java/net/httpclient/ConnectTimeoutTest.java#sync-proxy 8393427 macosx-aarch64
 java/net/httpclient/HttpClientLocalAddrTest.java JBR-8827 windows-aarch64
 java/net/httpclient/ManyRequests.java JBR-8827 windows-aarch64
 java/net/httpclient/ManyRequests2.java JBR-8901 windows-aarch64
@@ -968,6 +972,7 @@ com/sun/security/sasl/gsskerb/ConfSecurityLayer.java            8039280 generic-
 com/sun/security/sasl/gsskerb/NoSecurityLayer.java              8039280 generic-all
 javax/security/auth/kerberos/KerberosHashEqualsTest.java        8039280 generic-all
 javax/security/auth/kerberos/KerberosTixDateTest.java           8039280 generic-all
+sun/security/pkcs12/KeytoolOpensslInteropTest.java#GenerateOpensslPKCS12 8380389 generic-all
 sun/security/provider/PolicyFile/GrantAllPermToExtWhenNoPolicy.java 8039280 generic-all
 sun/security/provider/PolicyParser/ExtDirsChange.java           8039280 generic-all
 sun/security/provider/PolicyParser/PrincipalExpansionError.java 8039280 generic-all
@@ -1098,6 +1103,7 @@ javax/swing/JMenu/6470128/bug6470128.java 8253184,JBR-6307 windows-all,linux-all
 javax/swing/JMenu/6538132/bug6538132.java JBR-894 windows-all
 javax/swing/JMenu/8072900/WrongSelectionOnMouseOver.java JBR-5799,JBR-6306 windows-all,linux-all
 javax/swing/JMenu/bug4140643.java JBR-8489 windows-all
+javax/swing/JMenu/bug4342646.java JBR-8727 linux-all,windows-all
 javax/swing/JMenu/PopupReferenceMemoryLeak.java JBR-5890,JBR-6056 windows-all,linux-all
 javax/swing/JMenuBar/TestMenuMnemonic.java JBR-7301 windows-all
 javax/swing/JMenuBar/TestMenuMnemonicLinuxAndMac.java JBR-9416 fedora-kde
@@ -1154,7 +1160,7 @@ javax/swing/JFileChooser/6396844/TwentyThousandTest.java 8198003 generic-all
 javax/swing/JFileChooser/8194044/FileSystemRootTest.java 8305413,8327236 windows-aarch64,windows-all
 javax/swing/JFormattedTextField/bug4863121.java JBR-7424 windows-all
 javax/swing/JFrame/8016356/bug8016356.java JBR-108 windows-all
-javax/swing/JFrame/8175301/ScaledFrameBackgroundTest.java 8274106 macosx-aarch64
+javax/swing/JFrame/8175301/ScaledFrameBackgroundTest.java 8274106,JBR-6999 macosx-aarch64,windows-all
 javax/swing/JPopupMenu/6800513/bug6800513.java 7184956,JBR-6533 macosx-all,linux-all,windows-all
 javax/swing/JSlider/bug4382876.java JBR-8666 linux-all
 javax/swing/JScrollBar/4708809/bug4708809.java 8169957 windows-x64
@@ -1178,6 +1184,7 @@ javax/swing/JComboBox/4523758/bug4523758.java 8253184 windows-all
 javax/swing/JComboBox/8032878/bug8032878.java JBR-5210 windows-all
 javax/swing/JComboBox/8057893/bug8057893.java JBR-6751 windows-all
 javax/swing/JComboBox/8072767/bug8072767.java JBR-5540 windows-all
+javax/swing/JComboBox/8136998/bug8136998.java JBR-10961 windows-all
 javax/swing/JComboBox/8182031/ComboPopupTest.java 8253184 windows-all
 javax/swing/JInternalFrame/6288609/TestJInternalFrameDispose.java JBR-788 windows-all,linux-all
 javax/swing/JInternalFrame/6647340/bug6647340.java 8253184 windows-all
