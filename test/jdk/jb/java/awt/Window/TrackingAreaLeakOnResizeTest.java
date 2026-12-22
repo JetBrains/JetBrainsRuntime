@@ -22,13 +22,16 @@ import java.awt.Rectangle;
 import java.awt.Robot;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
-import java.awt.event.InputEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import sun.awt.AWTAccessor;
@@ -42,11 +45,12 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 /*
  * @test
  * @summary Regression test for JBR-10981 [macOS 27] Every window resize leaks an NSTrackingArea,
- *          delaying mouse events. Resizing a window must not leave extra NSTrackingAreas on its
- *          NSWindow frame view. On macOS 26+ every -[NSWindow setMinSize:]/-setMaxSize: issued after a size change makes
- *          AppKit add a new tracking area (-[NSWindow _updateRoundedCornersUnifiedTrackingArea])
- *          without removing the previous one; AWT re-sends unchanged min/max constraints on every
- *          reshape, so each resize leaks one area and MOUSE_ENTERED/EXITED dispatch slows down.
+ *          delaying mouse events. Based on the reproducer attached to the issue
+ *          (SlowMouseEnterAfterResize.java): resizes a frame with Frame.setSize in a loop and measures
+ *          how long MOUSE_ENTERED takes to arrive. On macOS 26+ every -[NSWindow setMinSize:]/-setMaxSize:
+ *          issued after a size change makes AppKit add a new tracking area to the frame view
+ *          (-[NSWindow _updateRoundedCornersUnifiedTrackingArea]) without removing the previous one;
+ *          AWT re-sends unchanged min/max constraints on every reshape, so the areas pile up.
  * @requires os.family == "mac"
  * @key headful
  * @modules java.desktop/sun.awt
@@ -55,12 +59,19 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * @run main/othervm --enable-native-access=ALL-UNNAMED TrackingAreaLeakOnResizeTest
  */
 public class TrackingAreaLeakOnResizeTest {
-    /** Drag steps; each step moves the bottom-right corner, i.e. resizes the window once. */
-    private static final int STEPS = 120;
-    /** Minimum number of COMPONENT_RESIZED events for the drag to count as a real live resize. */
-    private static final int MIN_RESIZES = STEPS / 4;
-    /** Fixed allowance for areas AppKit adds/removes around the start and end of a live resize. */
-    private static final int ALLOWED_EXTRA = 10;
+    /** The reporter used 50; 10 is enough to show the leak and keeps the test under a minute. */
+    private static final int ITERATIONS = 10;
+    /** Frame.setSize calls per iteration, as in the reporter's reproducer. */
+    private static final int RESIZES = 2000;
+    /**
+     * Maximum share of reshapes allowed to leave a tracking area behind. Even without AWT's redundant
+     * setMinSize:/setMaxSize: calls, AppKit leaks the same area from its display cycle
+     * (-[NSFrameView updateTrackingAreas]) once per frame drawn during the loop, which is about 1 in
+     * 10 reshapes at 120 Hz. With the redundant calls about half of all reshapes leak.
+     */
+    private static final double MAX_LEAK_RATIO = 0.25;
+    /** How long to wait for MOUSE_ENTERED before giving up. */
+    private static final long ENTER_TIMEOUT_MS = 10_000;
 
     private static final Linker LINKER = Linker.nativeLinker();
     private static final SymbolLookup OBJC =
@@ -71,68 +82,99 @@ public class TrackingAreaLeakOnResizeTest {
     private static final MethodHandle MSG_SEND = LINKER.downcallHandle(
             OBJC.find("objc_msgSend").orElseThrow(), FunctionDescriptor.of(JAVA_LONG, JAVA_LONG, ADDRESS));
 
+    private static final Semaphore mouseEntered = new Semaphore(0);
     private static Frame frame;
 
     public static void main(String[] args) throws Throwable {
         Robot robot = new Robot();
-        AtomicInteger resized = new AtomicInteger();
+        AtomicInteger reshapes = new AtomicInteger();
         try {
+            robot.mouseMove(250, 350);  // Outside the frame
+
             frame = new Frame("TrackingAreaLeakOnResizeTest");
+            frame.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseEntered(MouseEvent e) {
+                    mouseEntered.release();
+                }
+            });
             frame.addComponentListener(new ComponentAdapter() {
                 @Override
                 public void componentResized(ComponentEvent e) {
-                    resized.incrementAndGet();
+                    reshapes.incrementAndGet();
                 }
             });
             frame.setBounds(300, 200, 500, 300);
             frame.setVisible(true);
             robot.waitForIdle();
-            robot.delay(1000);
+            Thread.sleep(1000);
 
+            System.out.println("os.version=" + System.getProperty("os.version")
+                    + " java.runtime.version=" + System.getProperty("java.runtime.version"));
             int before = frameViewTrackingAreas();
-            int resizedBefore = resized.get();
+            int reshapesBefore = reshapes.get();
 
-            // Resize the way a user does: drag the bottom-right corner (live resize).
-            Rectangle b = frame.getBounds();
-            int gx = b.x + b.width - 2;
-            int gy = b.y + b.height - 2;
-            robot.mouseMove(gx, gy);
-            robot.delay(300);
-            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
-            robot.delay(200);
-            for (int i = 1; i <= STEPS; i++) {
-                robot.mouseMove(gx + 40 * (i % 2) + i % 7, gy + 20 * (i % 2));
-                robot.delay(16);
+            for (int n = 0; n < ITERATIONS; n++) {
+                measureMouseEnter(robot, n);
+                for (int i = 0; i < RESIZES; i++) {
+                    frame.setSize(500 + 5 * (i % 2), 300);
+                    Thread.sleep(1);
+                }
             }
-            robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
-            robot.waitForIdle();
-            robot.delay(1000);
-            robot.waitForIdle();
+            measureMouseEnter(robot, ITERATIONS);
 
             int after = frameViewTrackingAreas();
-            int resizes = resized.get() - resizedBefore;
+            int resized = reshapes.get() - reshapesBefore;
             int leaked = after - before;
-            System.out.println("os.version=" + System.getProperty("os.version")
-                    + " resizes=" + resizes + " frameViewTrackingAreas: before=" + before
-                    + " after=" + after + " delta=" + leaked);
+            double ratio = resized == 0 ? 0 : (double) leaked / resized;
+            System.out.printf("reshapes=%d frameViewTrackingAreas: before=%d after=%d delta=%d (%.1f%% of reshapes)%n",
+                    resized, before, after, leaked, 100 * ratio);
 
-            if (resizes < MIN_RESIZES) {
-                throw new RuntimeException("Dragging the window corner produced only " + resizes
-                        + " COMPONENT_RESIZED events (expected >= " + MIN_RESIZES
-                        + "); the live resize did not happen, the test result is meaningless");
+            if (resized < ITERATIONS * RESIZES / 10) {
+                throw new RuntimeException("Only " + resized + " COMPONENT_RESIZED events for "
+                        + ITERATIONS * RESIZES + " setSize calls; the frame was not resized, the result is meaningless");
             }
-            int allowed = Math.max(ALLOWED_EXTRA, resizes / 10);
-            if (leaked > allowed) {
-                throw new RuntimeException("NSTrackingAreas leaked on resize: frame view had " + before
-                        + " tracking areas before and " + after + " after " + resizes
-                        + " resizes (+" + leaked + ", allowed +" + allowed + ")");
+            if (ratio > MAX_LEAK_RATIO) {
+                throw new RuntimeException(String.format(
+                        "NSTrackingAreas leaked on resize: frame view had %d tracking areas before and %d after"
+                                + " %d reshapes (+%d, %.1f%% of reshapes, allowed %.0f%%)",
+                        before, after, resized, leaked, 100 * ratio, 100 * MAX_LEAK_RATIO));
             }
         } finally {
-            robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
             if (frame != null) {
                 frame.dispose();
             }
         }
+    }
+
+    /**
+     * measureMouseEnter from the reporter's reproducer. Differences: before measuring, it waits until
+     * the EDT and the AppKit thread have processed all queued resizes, so the latency is not inflated
+     * by that backlog, and it drops stale MOUSE_ENTERED permits. It prints the frame view's tracking
+     * area count next to the latency. The latency is printed for diagnostics only and not asserted;
+     * a MOUSE_ENTERED that never arrives fails the test.
+     */
+    private static void measureMouseEnter(Robot robot, int iteration) throws Throwable {
+        robot.waitForIdle();
+        CThreading.executeOnAppKit(() -> null);  // drain blocks queued on the AppKit thread
+        int areas = frameViewTrackingAreas();
+        mouseEntered.drainPermits();
+
+        long start = System.nanoTime();
+        robot.mouseMove(500, 350);  // Inside the frame
+        boolean entered = mouseEntered.tryAcquire(ENTER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        System.out.println("[" + iteration + "] " + (entered ? "Mouse entered after " : "Mouse did not enter within ")
+                + ms + " ms (frame view tracking areas: " + areas + ")");
+        if (!entered) {
+            Rectangle b = frame.getBounds();
+            throw new RuntimeException("MOUSE_ENTERED was not delivered within " + ENTER_TIMEOUT_MS
+                    + " ms after moving the pointer to (500,350) inside the frame " + b + " (iteration "
+                    + iteration + ")");
+        }
+
+        robot.mouseMove(250, 350);  // Outside the frame
+        Thread.sleep(1000);
     }
 
     /** Returns {@code [[[[nsWindow contentView] superview] trackingAreas] count]}, read on the AppKit thread. */
