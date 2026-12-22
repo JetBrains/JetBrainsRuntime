@@ -78,6 +78,7 @@ extern struct zwp_text_input_manager_v3 *zwp_text_input_manager; // optional, ch
 extern struct zxdg_decoration_manager_v1* xdg_decoration_manager; // optional, check for NULL before use
 extern struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager; // optional, check for NULL before use
 extern struct wp_cursor_shape_manager_v1 *wp_cursor_shape_manager; // optional, check for NULL before use
+extern struct wp_cursor_shape_device_v1 *cursor_shape_device; // optional, check for NULL before use; always NULL when wl_pointer is NULL
 extern struct ext_data_control_manager_v1 *ext_data_control_manager; // optional, check for NULL before use
 
 extern int num_of_outstanding_sync;

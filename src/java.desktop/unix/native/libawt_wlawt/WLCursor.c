@@ -45,17 +45,10 @@ struct WLCursor {
     int32_t hotspot_y;
 };
 
-static struct wp_cursor_shape_device_v1* cursor_shape_device;
-
 JNIEXPORT void JNICALL
 Java_java_awt_Cursor_initIDs
   (JNIEnv *env, jclass cls)
 {
-    CHECK_NULL(wl_pointer);
-
-    if (wp_cursor_shape_manager) {
-        cursor_shape_device = wp_cursor_shape_manager_v1_get_pointer(wp_cursor_shape_manager, wl_pointer);
-    }
 }
 
 JNIEXPORT jboolean JNICALL Java_sun_awt_wl_WLCursorManager_nativeIsCursorShapeSupported
