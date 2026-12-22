@@ -628,6 +628,34 @@ static const struct zwp_pointer_gesture_hold_v1_listener hold_gesture_listener =
 };
 #endif
 
+static void ensurePointerDerivedObjectsAreCreated() {
+    if (wl_pointer == NULL) return;
+
+    if (relative_pointer == NULL && relative_pointer_manager != NULL) {
+        relative_pointer = zwp_relative_pointer_manager_v1_get_relative_pointer(relative_pointer_manager, wl_pointer);
+        if (relative_pointer != NULL) {
+            zwp_relative_pointer_v1_add_listener(relative_pointer, &relative_pointer_listener, NULL);
+        }
+    }
+    JNIEnv* env = getEnv();
+    assert(env != NULL);
+    if (pointer_gesture_pinch == NULL && pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)) {
+        pointer_gesture_pinch = zwp_pointer_gestures_v1_get_pinch_gesture(pointer_gestures, wl_pointer);
+        if (pointer_gesture_pinch != NULL) {
+            zwp_pointer_gesture_pinch_v1_add_listener(pointer_gesture_pinch, &pinch_gesture_listener, NULL);
+        }
+    }
+#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
+    if (pointer_gesture_hold == NULL && pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID) &&
+            zwp_pointer_gestures_v1_get_version(pointer_gestures) >= ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION) {
+        pointer_gesture_hold = zwp_pointer_gestures_v1_get_hold_gesture(pointer_gestures, wl_pointer);
+        if (pointer_gesture_hold != NULL) {
+            zwp_pointer_gesture_hold_v1_add_listener(pointer_gesture_hold, &hold_gesture_listener, NULL);
+        }
+    }
+#endif
+}
+
 static void
 wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
 {
@@ -638,32 +666,7 @@ wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
         wl_pointer = wl_seat_get_pointer(wl_seat);
         if (wl_pointer != NULL) {
             wl_pointer_add_listener(wl_pointer, &wl_pointer_listener, NULL);
-            if (relative_pointer_manager != NULL) {
-                relative_pointer
-                    = zwp_relative_pointer_manager_v1_get_relative_pointer(relative_pointer_manager,
-                                                                           wl_pointer);
-                if (relative_pointer != NULL) {
-                    zwp_relative_pointer_v1_add_listener(relative_pointer, &relative_pointer_listener, NULL);
-                }
-            }
-            JNIEnv *env = getEnv();
-            if (pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)) {
-                pointer_gesture_pinch
-                    = zwp_pointer_gestures_v1_get_pinch_gesture(pointer_gestures, wl_pointer);
-                if (pointer_gesture_pinch != NULL) {
-                    zwp_pointer_gesture_pinch_v1_add_listener(pointer_gesture_pinch, &pinch_gesture_listener, NULL);
-                }
-            }
-#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
-            if (pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID)
-                && zwp_pointer_gestures_v1_get_version(pointer_gestures) >= ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION) {
-                pointer_gesture_hold
-                    = zwp_pointer_gestures_v1_get_hold_gesture(pointer_gestures, wl_pointer);
-                if (pointer_gesture_hold != NULL) {
-                    zwp_pointer_gesture_hold_v1_add_listener(pointer_gesture_hold, &hold_gesture_listener, NULL);
-                }
-            }
-#endif
+            ensurePointerDerivedObjectsAreCreated();
         }
     } else if (!has_pointer && wl_pointer != NULL) {
 #ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
