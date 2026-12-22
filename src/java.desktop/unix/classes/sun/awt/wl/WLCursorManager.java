@@ -99,7 +99,10 @@ public class WLCursorManager {
     private final boolean isCursorShapeSupported; // Is wp_cursor_shape_manager_v1 supported?
 
     private boolean cursorUpdatePending = false; // accessed under the 'instance' lock
-    private Cursor currentCursor; // accessed under the 'instance' lock
+    // Accessed under the AWT lock.
+    // The 'instance' lock is not enough, because wl_seat_listener is dispatched from the default queue,
+    // and it can destroy the cursor while only holding the AWT lock.
+    private Cursor currentCursor;
 
     public static WLCursorManager getInstance() {
         return instance;
@@ -110,8 +113,11 @@ public class WLCursorManager {
     }
 
     public void reset() {
-        synchronized (instance) {
+        WLToolkit.awtLock();
+        try {
             currentCursor = null;
+        } finally {
+            WLToolkit.awtUnlock();
         }
     }
 
@@ -160,7 +166,8 @@ public class WLCursorManager {
         }
 
         // Native methods that work with cursor are not thread-safe, so we need to synchronize access to them.
-        synchronized (instance) {
+        WLToolkit.awtLock();
+        try {
             // Cursors may get updated very often; prevent vacuous updates from reaching the native code so
             // as not to overwhelm the Wayland server.
             if (cursor == currentCursor) return;
@@ -210,6 +217,8 @@ public class WLCursorManager {
                 }
                 nativeSetCursor(pData, scale, serial);
             }
+        } finally {
+            WLToolkit.awtUnlock();
         }
     }
 
