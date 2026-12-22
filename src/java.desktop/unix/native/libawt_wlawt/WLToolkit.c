@@ -831,6 +831,7 @@ registry_global(void *data, struct wl_registry *wl_registry,
     }
     else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
         relative_pointer_manager = wl_registry_bind(wl_registry, name, &zwp_relative_pointer_manager_v1_interface, 1);
+        ensurePointerDerivedObjectsAreCreated(); // in case this is bound after wl_pointer creation
     }
     else if (strcmp(interface, zwp_pointer_gestures_v1_interface.name) == 0) {
         JNIEnv *env = getEnv();
@@ -848,6 +849,7 @@ registry_global(void *data, struct wl_registry *wl_registry,
 #endif
             pointer_gestures = wl_registry_bind(
                 wl_registry, name, &zwp_pointer_gestures_v1_interface, MIN(versionToBind, version));
+            ensurePointerDerivedObjectsAreCreated(); // in case this is bound after wl_pointer creation
         }
     }
     else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
@@ -880,6 +882,7 @@ registry_global(void *data, struct wl_registry *wl_registry,
         }
     } else if(strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0) {
         wp_cursor_shape_manager = wl_registry_bind(wl_registry, name, &wp_cursor_shape_manager_v1_interface, 1);
+        ensurePointerDerivedObjectsAreCreated(); // in case this is bound after wl_pointer creation
     } else if (strcmp(interface, ext_data_control_manager_v1_interface.name) == 0) {
         ext_data_control_manager = wl_registry_bind(wl_registry, name, &ext_data_control_manager_v1_interface, 1);
     }
