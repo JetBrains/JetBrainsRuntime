@@ -222,8 +222,10 @@ public:
 
   void operator()(InstanceKlass** old_table_value) {
     InstanceKlass* table_class = *old_table_value;
+    if (table_class->class_loader_data() != _new_klass->class_loader_data()) {
+      return;
+    }
     assert(!_check_old || table_class == _old_klass, "should be old class");
-    assert(table_class->class_loader_data() == _new_klass->class_loader_data(), "Must be same class loader");
     if (!_check_old && table_class->new_version() != nullptr) {
       ResourceMark rm;
       log_debug(redefine, class, redefine, metadata)("Updating old class from doit() %s", table_class->name()->as_C_string());
