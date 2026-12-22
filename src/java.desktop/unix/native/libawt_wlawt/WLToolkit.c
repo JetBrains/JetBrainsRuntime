@@ -89,6 +89,7 @@ struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager; // optional, che
 struct ext_data_control_manager_v1 *ext_data_control_manager = NULL; // optional, check for NULL before use
 
 struct wp_cursor_shape_manager_v1 *wp_cursor_shape_manager; // optional, check for NULL before use
+struct wp_cursor_shape_device_v1 *cursor_shape_device; // optional, check for NULL before use; always NULL when wl_pointer is NULL
 
 int num_of_outstanding_sync = 0;
 static bool waiting_for_xdg_toplevel_icon_manager_done = false;
@@ -628,6 +629,37 @@ static const struct zwp_pointer_gesture_hold_v1_listener hold_gesture_listener =
 };
 #endif
 
+static void ensurePointerDerivedObjectsAreCreated() {
+    if (wl_pointer == NULL) return;
+
+    if (relative_pointer == NULL && relative_pointer_manager != NULL) {
+        relative_pointer = zwp_relative_pointer_manager_v1_get_relative_pointer(relative_pointer_manager, wl_pointer);
+        if (relative_pointer != NULL) {
+            zwp_relative_pointer_v1_add_listener(relative_pointer, &relative_pointer_listener, NULL);
+        }
+    }
+    if (cursor_shape_device == NULL && wp_cursor_shape_manager != NULL) {
+        cursor_shape_device = wp_cursor_shape_manager_v1_get_pointer(wp_cursor_shape_manager, wl_pointer);
+    }
+    JNIEnv* env = getEnv();
+    assert(env != NULL);
+    if (pointer_gesture_pinch == NULL && pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)) {
+        pointer_gesture_pinch = zwp_pointer_gestures_v1_get_pinch_gesture(pointer_gestures, wl_pointer);
+        if (pointer_gesture_pinch != NULL) {
+            zwp_pointer_gesture_pinch_v1_add_listener(pointer_gesture_pinch, &pinch_gesture_listener, NULL);
+        }
+    }
+#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
+    if (pointer_gesture_hold == NULL && pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID) &&
+            zwp_pointer_gestures_v1_get_version(pointer_gestures) >= ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION) {
+        pointer_gesture_hold = zwp_pointer_gestures_v1_get_hold_gesture(pointer_gestures, wl_pointer);
+        if (pointer_gesture_hold != NULL) {
+            zwp_pointer_gesture_hold_v1_add_listener(pointer_gesture_hold, &hold_gesture_listener, NULL);
+        }
+    }
+#endif
+}
+
 static void
 wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
 {
@@ -638,32 +670,7 @@ wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
         wl_pointer = wl_seat_get_pointer(wl_seat);
         if (wl_pointer != NULL) {
             wl_pointer_add_listener(wl_pointer, &wl_pointer_listener, NULL);
-            if (relative_pointer_manager != NULL) {
-                relative_pointer
-                    = zwp_relative_pointer_manager_v1_get_relative_pointer(relative_pointer_manager,
-                                                                           wl_pointer);
-                if (relative_pointer != NULL) {
-                    zwp_relative_pointer_v1_add_listener(relative_pointer, &relative_pointer_listener, NULL);
-                }
-            }
-            JNIEnv *env = getEnv();
-            if (pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enablePinchAsCtrlWheelFID)) {
-                pointer_gesture_pinch
-                    = zwp_pointer_gestures_v1_get_pinch_gesture(pointer_gestures, wl_pointer);
-                if (pointer_gesture_pinch != NULL) {
-                    zwp_pointer_gesture_pinch_v1_add_listener(pointer_gesture_pinch, &pinch_gesture_listener, NULL);
-                }
-            }
-#ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
-            if (pointer_gestures != NULL && (*env)->GetStaticBooleanField(env, tkClass, enableKineticScrollingFID)
-                && zwp_pointer_gestures_v1_get_version(pointer_gestures) >= ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION) {
-                pointer_gesture_hold
-                    = zwp_pointer_gestures_v1_get_hold_gesture(pointer_gestures, wl_pointer);
-                if (pointer_gesture_hold != NULL) {
-                    zwp_pointer_gesture_hold_v1_add_listener(pointer_gesture_hold, &hold_gesture_listener, NULL);
-                }
-            }
-#endif
+            ensurePointerDerivedObjectsAreCreated();
         }
     } else if (!has_pointer && wl_pointer != NULL) {
 #ifdef ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION
@@ -675,6 +682,10 @@ wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities)
         if (pointer_gesture_pinch != NULL) {
             zwp_pointer_gesture_pinch_v1_destroy(pointer_gesture_pinch);
             pointer_gesture_pinch = NULL;
+        }
+        if (cursor_shape_device != NULL) {
+            wp_cursor_shape_device_v1_destroy(cursor_shape_device);
+            cursor_shape_device = NULL;
         }
         if (relative_pointer != NULL) {
             zwp_relative_pointer_v1_destroy(relative_pointer);
@@ -820,6 +831,7 @@ registry_global(void *data, struct wl_registry *wl_registry,
     }
     else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
         relative_pointer_manager = wl_registry_bind(wl_registry, name, &zwp_relative_pointer_manager_v1_interface, 1);
+        ensurePointerDerivedObjectsAreCreated(); // in case this is bound after wl_pointer creation
     }
     else if (strcmp(interface, zwp_pointer_gestures_v1_interface.name) == 0) {
         JNIEnv *env = getEnv();
@@ -837,6 +849,7 @@ registry_global(void *data, struct wl_registry *wl_registry,
 #endif
             pointer_gestures = wl_registry_bind(
                 wl_registry, name, &zwp_pointer_gestures_v1_interface, MIN(versionToBind, version));
+            ensurePointerDerivedObjectsAreCreated(); // in case this is bound after wl_pointer creation
         }
     }
     else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
@@ -869,6 +882,7 @@ registry_global(void *data, struct wl_registry *wl_registry,
         }
     } else if(strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0) {
         wp_cursor_shape_manager = wl_registry_bind(wl_registry, name, &wp_cursor_shape_manager_v1_interface, 1);
+        ensurePointerDerivedObjectsAreCreated(); // in case this is bound after wl_pointer creation
     } else if (strcmp(interface, ext_data_control_manager_v1_interface.name) == 0) {
         ext_data_control_manager = wl_registry_bind(wl_registry, name, &ext_data_control_manager_v1_interface, 1);
     }

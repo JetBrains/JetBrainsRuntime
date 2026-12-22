@@ -96,8 +96,6 @@ public class WLCursorManager {
 
     private static final WLCursorManager instance = new WLCursorManager();
 
-    private final boolean isCursorShapeSupported; // Is wp_cursor_shape_manager_v1 supported?
-
     private boolean cursorUpdatePending = false; // accessed under the 'instance' lock
     // Accessed under the AWT lock.
     // The 'instance' lock is not enough, because wl_seat_listener is dispatched from the default queue,
@@ -108,9 +106,7 @@ public class WLCursorManager {
         return instance;
     }
 
-    private WLCursorManager() {
-        isCursorShapeSupported = nativeIsCursorShapeSupported();
-    }
+    private WLCursorManager() {}
 
     public void reset() {
         WLToolkit.awtLock();
@@ -223,7 +219,8 @@ public class WLCursorManager {
     }
 
     private boolean isCursorShapeSupportedFor(Cursor cursor) {
-        return isCursorShapeSupported && cursor.getType() != Cursor.CUSTOM_CURSOR;
+        // The result of nativeIsCursorShapeSupported can be different per wl_pointer lifetime
+        return cursor.getType() != Cursor.CUSTOM_CURSOR && nativeIsCursorShapeSupported();
     }
 
     private int getCursorShapeFor(Cursor cursor) {
