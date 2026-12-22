@@ -144,16 +144,6 @@ public class WLCursorManager {
     }
 
     private void setCursorTo(Cursor c, int scale) {
-        var inputState = WLToolkit.getInputState();
-
-        long serial = inputState.pointerEnterSerial().serial();
-        if (serial == 0) {
-            if (log.isLoggable(PlatformLogger.Level.FINE)) {
-                log.fine("setCursor aborted due to missing event serial");
-            }
-            return; // Wayland will ignore the request anyway
-        }
-
         Cursor cursor;
         if (c.getType() == Cursor.CUSTOM_CURSOR && !(c instanceof WLCustomCursor)) {
             cursor = Cursor.getDefaultCursor();
@@ -164,6 +154,16 @@ public class WLCursorManager {
         // Native methods that work with cursor are not thread-safe, so we need to synchronize access to them.
         WLToolkit.awtLock();
         try {
+            var inputState = WLToolkit.getInputState();
+
+            long serial = inputState.pointerEnterSerial().serial();
+            if (serial == 0) {
+                if (log.isLoggable(PlatformLogger.Level.FINE)) {
+                    log.fine("setCursor aborted due to missing event serial");
+                }
+                return; // Wayland will ignore the request anyway
+            }
+
             // Cursors may get updated very often; prevent vacuous updates from reaching the native code so
             // as not to overwhelm the Wayland server.
             if (cursor == currentCursor) return;
