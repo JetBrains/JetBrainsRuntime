@@ -473,13 +473,21 @@ AWT_NS_WINDOW_IMPLEMENTATION
 @synthesize hideTabController;
 
 - (void) updateMinMaxSize:(BOOL)resizable {
+    NSSize minSize, maxSize;
     if (resizable) {
-        [self.nsWindow setMinSize:self.javaMinSize];
-        [self.nsWindow setMaxSize:self.javaMaxSize];
+        minSize = self.javaMinSize;
+        maxSize = self.javaMaxSize;
     } else {
-        NSRect currentFrame = [self.nsWindow frame];
-        [self.nsWindow setMinSize:currentFrame.size];
-        [self.nsWindow setMaxSize:currentFrame.size];
+        minSize = maxSize = [self.nsWindow frame].size;
+    }
+    // JBR-10981: on macOS 26+, each -setMinSize:/-setMaxSize: after a size change makes AppKit add
+    // another tracking area to the frame view without removing the previous one. LWWindowPeer
+    // re-sends unchanged constraints on every reshape, so skip the calls that would change nothing.
+    if (!NSEqualSizes([self.nsWindow minSize], minSize)) {
+        [self.nsWindow setMinSize:minSize];
+    }
+    if (!NSEqualSizes([self.nsWindow maxSize], maxSize)) {
+        [self.nsWindow setMaxSize:maxSize];
     }
 }
 
