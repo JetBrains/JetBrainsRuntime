@@ -358,6 +358,7 @@ typedef struct {
     VKEnv* vk;
     ARRAY(VkPhysicalDevice) physicalDevices;
     VkBool32 expectProbeSurface;
+    VkBool32 enableUnsupportedDevices;
 } VKEnv_CheckAndAddAllDevices_UserData;
 
 static void VKEnv_CheckAndAddAllDevices(VkSurfaceKHR probeSurface, void* userDataPtr) {
@@ -367,16 +368,21 @@ static void VKEnv_CheckAndAddAllDevices(VkSurfaceKHR probeSurface, void* userDat
         userData->vk->presentationSupported = userData->vk->surfaceMaintenance1Supported = VK_FALSE;
     }
     for (uint32_t i = 0; i < userData->physicalDevices.size; i++) {
-        VKDevice_CheckAndAdd(userData->vk, userData->physicalDevices.data[i], probeSurface);
+        VKDevice_CheckAndAdd(userData->vk, userData->physicalDevices.data[i], probeSurface,
+                             userData->enableUnsupportedDevices);
     }
 }
 
-static VkBool32 VKEnv_FindDevices(VKEnv* vk) {
+static VkBool32 VKEnv_FindDevices(VKEnv* vk, VkBool32 enableUnsupportedDevices) {
     uint32_t count;
     VK_IF_ERROR(vk->vkEnumeratePhysicalDevices(vk->instance, &count, NULL)) return VK_FALSE;
 
     VkBool32 result = VK_FALSE;
-    VKEnv_CheckAndAddAllDevices_UserData userData = { .vk = vk, .expectProbeSurface = VK_FALSE };
+    VKEnv_CheckAndAddAllDevices_UserData userData = {
+        .vk = vk,
+        .expectProbeSurface = VK_FALSE,
+        .enableUnsupportedDevices = enableUnsupportedDevices
+    };
     ARRAY_RESIZE(userData.physicalDevices, count);
     VK_IF_ERROR(vk->vkEnumeratePhysicalDevices(vk->instance, &count, userData.physicalDevices.data)) goto fail;
     ARRAY_RESIZE(userData.physicalDevices, count); // technically can change according to Vulkan, we don't want to crash
@@ -431,10 +437,10 @@ JNIEXPORT VKEnv* VKEnv_GetInstance() {
 /*
  * Class:     sun_java2d_vulkan_VKEnv
  * Method:    initNative
- * Signature: (J)[Lsun/java2d/vulkan/VKDevice;
+ * Signature: (JZ)[Lsun/java2d/vulkan/VKGPU;
  */
 JNIEXPORT jobjectArray JNICALL
-Java_sun_java2d_vulkan_VKEnv_initNative(JNIEnv* env, jclass vkenv, jlong platformData) {
+Java_sun_java2d_vulkan_VKEnv_initNative(JNIEnv* env, jclass vkenv, jlong platformData, jboolean enableUnsupportedDevices) {
 #ifdef DEBUG
     // Init random for debug-related validation tricks.
     srand(platformData);
@@ -449,7 +455,7 @@ Java_sun_java2d_vulkan_VKEnv_initNative(JNIEnv* env, jclass vkenv, jlong platfor
         return NULL;
     }
 
-    if (!VKEnv_FindDevices(vk)) {
+    if (!VKEnv_FindDevices(vk, enableUnsupportedDevices)) {
         VKEnv_Destroy(vk);
         return NULL;
     }

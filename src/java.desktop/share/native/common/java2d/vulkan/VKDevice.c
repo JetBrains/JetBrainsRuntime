@@ -82,7 +82,7 @@ static VkBool32 VKDevice_CheckQueueFamilySurfacePresentationSupport(VKEnv* vk, V
     return supported;
 }
 
-void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceKHR probeSurface) {
+void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceKHR probeSurface, VkBool32 enableUnsupportedDevices) {
     // Query supported layers.
     uint32_t layerCount;
     VK_IF_ERROR(vk->vkEnumerateDeviceLayerProperties(physicalDevice, &layerCount, NULL)) return;
@@ -145,7 +145,14 @@ void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceK
         .pNext = pNext
     };
     vk->vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures2);
-    VkPhysicalDeviceProperties2 deviceProperties2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+    VkPhysicalDeviceDriverProperties driverProperties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+        .pNext = NULL
+    };
+    VkPhysicalDeviceProperties2 deviceProperties2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &driverProperties
+    };
     vk->vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
 
     bool hasSwapchainMaintenance1 =
@@ -163,6 +170,18 @@ void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceK
                   physicalDeviceTypeString(deviceProperties2.properties.deviceType));
     if (deviceProperties2.properties.apiVersion < REQUIRED_VULKAN_VERSION) {
         ARRAY_PUSH_BACK(errors) = "Unsupported API version";
+    }
+
+    if (!enableUnsupportedDevices) {
+        if (deviceProperties2.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+            deviceProperties2.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            ARRAY_PUSH_BACK(errors) = "Non-hardware GPUs are unsupported";
+        }
+        if (driverProperties.driverID == VK_DRIVER_ID_MESA_VENUS) {
+            // A virtio-gpu driver for VMs.
+            // When the host rejects a command, it calls abort() instead of returning an error, see JBR-10784.
+            ARRAY_PUSH_BACK(errors) = "Mesa Venus driver is not supported";
+        }
     }
 
     // Query queue family properties.

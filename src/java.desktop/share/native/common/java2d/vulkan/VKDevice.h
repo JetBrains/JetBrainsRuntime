@@ -69,7 +69,7 @@ struct VKDevice {
 };
 
 void VKDevice_Reset(VKDevice* device);
-void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceKHR probeSurface);
+void VKDevice_CheckAndAdd(VKEnv* vk, VkPhysicalDevice physicalDevice, VkSurfaceKHR probeSurface, VkBool32 enableUnsupportedDevices);
 
 
 #endif //VKDevice_h_Included
