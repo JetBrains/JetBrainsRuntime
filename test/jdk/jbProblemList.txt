@@ -434,7 +434,7 @@ java/awt/Modal/FileDialog/FileDialogNonModal1Test.java 8253184 windows-all
 java/awt/Modal/FileDialog/FileDialogNonModal2Test.java 8253184 linux-all,windows-all
 java/awt/Modal/FileDialog/FileDialogNonModal3Test.java 8253184 windows-all
 java/awt/Modal/FileDialog/FileDialogNonModal4Test.java 8253184 windows-all
-java/awt/Modal/FileDialog/FileDialogNonModal5Test.java 8253184 windows-all
+java/awt/Modal/FileDialog/FileDialogNonModal5Test.java 8253184 linux-all,windows-all
 java/awt/Modal/FileDialog/FileDialogNonModal6Test.java 8253184 linux-all,windows-all
 java/awt/Modal/FileDialog/FileDialogNonModal7Test.java 8253184 linux-all,windows-all
 java/awt/Modal/FileDialog/FileDialogTKModal1Test.java 8196430 generic-all
