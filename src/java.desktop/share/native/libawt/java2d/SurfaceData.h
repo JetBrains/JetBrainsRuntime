@@ -582,6 +582,15 @@ void
 SurfaceData_SetOps(JNIEnv *env, jobject sData, SurfaceDataOps *ops);
 
 /*
+ * Similar to SurfaceData_SetOps, but does not register the ops for disposal.
+ * Use to share one SurfaceDataOps across multiple Java objects.
+ * The Java caller must keep the initial object's disposer referent reachable
+ * for the whole intended lifetime of the SurfaceDataOps.
+ */
+JNIEXPORT void JNICALL
+SurfaceData_SetOpsNoDispose(JNIEnv *env, jobject sData, SurfaceDataOps *ops);
+
+/*
  * This function throws an InvalidPipeException which will cause the
  * calling SunGraphics2D object to revalidate its pipelines and call
  * again.  This utility method should be called from the SurfaceData

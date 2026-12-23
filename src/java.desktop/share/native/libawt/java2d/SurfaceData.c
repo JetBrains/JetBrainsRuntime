@@ -160,6 +160,16 @@ SurfaceData_SetOps(JNIEnv *env, jobject sData, SurfaceDataOps *ops)
 }
 
 JNIEXPORT void JNICALL
+SurfaceData_SetOpsNoDispose(JNIEnv *env, jobject sData, SurfaceDataOps *ops)
+{
+    if (JNU_GetLongFieldAsPtr(env, sData, pDataID) == NULL) {
+        JNU_SetLongFieldFromPtr(env, sData, pDataID, ops);
+    } else {
+        JNU_ThrowInternalError(env, "Attempting to set SurfaceData ops twice");
+    }
+}
+
+JNIEXPORT void JNICALL
 SurfaceData_ThrowInvalidPipeException(JNIEnv *env, const char *msg)
 {
     (*env)->ThrowNew(env, pInvalidPipeClass, msg);

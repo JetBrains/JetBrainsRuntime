@@ -115,21 +115,9 @@ JNIEXPORT void JNICALL Java_sun_java2d_vulkan_X11VKWindowSurfaceData_initOps
  */
 JNIEXPORT void JNICALL Java_sun_java2d_vulkan_X11VKWindowSurfaceData_initAsReplacement
   (JNIEnv* env, jobject vksd, jobject prev) {
-    VKWinSDOps* prevOps = (VKWinSDOps*)SurfaceData_GetOps(env, prev);
-    VKWinSDOps* ops = (VKWinSDOps*)SurfaceData_InitOps(env, vksd, sizeof(VKWinSDOps));
-    if (ops == NULL) {
-        JNU_ThrowOutOfMemoryError(env, "Initialization of VKSDOps failed");
-        return;
-    }
-
-    VKWinSDOps newOps = *prevOps;
-    newOps.vksdOps.sdOps = ops->vksdOps.sdOps;
-
-    VKWinSDOps newPrevOps = {0};
-    newPrevOps.vksdOps.sdOps = prevOps->vksdOps.sdOps;
-
-    *prevOps = newPrevOps;
-    *ops = newOps;
+    SurfaceDataOps* ops = SurfaceData_GetOps(env, prev);
+    if (ops == NULL) return; // an exception is pending
+    SurfaceData_SetOpsNoDispose(env, vksd, ops);
 }
 
 /*
