@@ -2570,6 +2570,13 @@ jvmtiError VM_EnhancedRedefineClasses::find_sorted_affected_classes(bool do_init
 
   // Sort the affected klasses such that a supertype is always on a smaller array index than its subtype.
   jvmtiError result = do_topological_class_sorting(old_2_new_klass_map, THREAD);
+  if (result != JVMTI_ERROR_NONE) {
+    // Do not leave the marks behind, the next redefinition would consider these classes affected.
+    for (int i = 0; i < _affected_klasses->length(); i++) {
+      _affected_klasses->at(i)->clear_redefinition_flag(Klass::MarkedAsAffected | Klass::PrimaryRedefine);
+    }
+    return result;
+  }
 
   if (log_is_enabled(Trace, redefine, class, load)) {
     log_trace(redefine, class, load)("redefine order:");
@@ -2618,6 +2625,33 @@ jvmtiError VM_EnhancedRedefineClasses::do_topological_class_sorting(Old2NewKlass
                            ClassFileParser::INTERNAL, // publicity level
                            old_2_new_klass_map,
                            THREAD);
+
+    if (HAS_PENDING_EXCEPTION) {
+      Symbol* ex_name = PENDING_EXCEPTION->klass()->name();
+      oop message = java_lang_Throwable::message(PENDING_EXCEPTION);
+      if (message != nullptr) {
+        char* ex_msg = java_lang_String::as_utf8_string(message);
+        log_info(redefine, class, load, exceptions)("parse_class exception: '%s %s'", ex_name->as_C_string(), ex_msg);
+      } else {
+        log_info(redefine, class, load, exceptions)("parse_class exception: '%s'", ex_name->as_C_string());
+      }
+      CLEAR_PENDING_EXCEPTION;
+
+      // Same mapping as in load_new_class_versions_single_step()
+      if (ex_name == vmSymbols::java_lang_UnsupportedClassVersionError()) {
+        return JVMTI_ERROR_UNSUPPORTED_VERSION;
+      } else if (ex_name == vmSymbols::java_lang_ClassFormatError()) {
+        return JVMTI_ERROR_INVALID_CLASS_FORMAT;
+      } else if (ex_name == vmSymbols::java_lang_ClassCircularityError()) {
+        return JVMTI_ERROR_CIRCULAR_CLASS_DEFINITION;
+      } else if (ex_name == vmSymbols::java_lang_NoClassDefFoundError()) {
+        return JVMTI_ERROR_NAMES_DONT_MATCH;
+      } else if (ex_name == vmSymbols::java_lang_OutOfMemoryError()) {
+        return JVMTI_ERROR_OUT_OF_MEMORY;
+      } else {  // Just in case more exceptions can be thrown.
+        return JVMTI_ERROR_FAILS_VERIFICATION;
+      }
+    }
 
     const Klass* super_klass = parser.super_klass();
     if (super_klass != nullptr && _affected_klasses->contains((Klass*) super_klass)) {
