@@ -37,6 +37,8 @@ public class X11VKWindowSurfaceData extends VKSurfaceData {
     private native void assignWindow(long window);
 
     private final X11ComponentPeer peer;
+    // Keeps the shared VKWinSDOps alive through multiple Java instances of X11VKWindowSurfaceData
+    private final Object nativeOpsDisposerReferent;
 
     X11VKWindowSurfaceData(X11ComponentPeer peer) {
         VKGraphicsConfig gc = (VKGraphicsConfig) peer.getGraphicsConfiguration();
@@ -54,9 +56,11 @@ public class X11VKWindowSurfaceData extends VKSurfaceData {
         revalidate(gc);
 
         SurfaceData oldSurfaceData = peer.getSurfaceData();
-        if (oldSurfaceData instanceof X11VKWindowSurfaceData) {
-            initAsReplacement((X11VKWindowSurfaceData) oldSurfaceData);
+        if (oldSurfaceData instanceof X11VKWindowSurfaceData oldWindowSurfaceData) {
+            nativeOpsDisposerReferent = oldWindowSurfaceData.nativeOpsDisposerReferent;
+            initAsReplacement(oldWindowSurfaceData);
         } else {
+            nativeOpsDisposerReferent = getDisposerReferent();
             initOps(gc.getFormat().getValue(peer.getColorModel().getTransparency()));
             assignWindow(peer.getWindow());
         }
