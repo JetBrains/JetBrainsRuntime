@@ -635,6 +635,9 @@ public final class XToolkit extends UNIXToolkit implements Runnable {
             }
             tryXKB();
             checkXInput();
+            // Query the number of mouse buttons eagerly, so that
+            // MouseEvent.<clinit> never needs the AWT lock (JBR-10978).
+            getNumberOfButtons();
             cachedScreenResolution = queryScreenResolution();
 
             arrowCursor = XlibWrapper.XCreateFontCursor(XToolkit.getDisplay(),
@@ -1959,25 +1962,41 @@ public final class XToolkit extends UNIXToolkit implements Runnable {
      */
     private native int getNumberOfButtonsImpl();
 
+    /**
+     * Returns the number of mouse buttons.
+     * <p>
+     * The value is queried once, in {@link #init()}, and is returned without
+     * taking the AWT lock afterwards: {@code MouseEvent.<clinit>} calls this
+     * method, while the toolkit thread creates {@code MouseEvent}s with the AWT
+     * lock held, so taking the lock here could deadlock the first
+     * {@code MouseEvent} initialization with the toolkit thread (JBR-10978).
+     */
     @Override
     public int getNumberOfButtons(){
+        int n = numberOfButtons;
+        if (n != 0) {
+            return n;
+        }
         awtLock();
         try {
-            if (numberOfButtons == 0) {
-                numberOfButtons = getNumberOfButtonsImpl();
-                numberOfButtons = (numberOfButtons > MAX_BUTTONS_SUPPORTED) ? MAX_BUTTONS_SUPPORTED : numberOfButtons;
+            n = numberOfButtons;
+            if (n == 0) {
+                n = getNumberOfButtonsImpl();
+                n = (n > MAX_BUTTONS_SUPPORTED) ? MAX_BUTTONS_SUPPORTED : n;
                 //4th and 5th buttons are for wheel and shouldn't be reported as buttons.
                 //If we have more than 3 physical buttons and a wheel, we report N-2 buttons.
                 //If we have 3 physical buttons and a wheel, we report 3 buttons.
                 //If we have 1,2,3 physical buttons, we report it as is i.e. 1,2 or 3 respectively.
-                if (numberOfButtons >= 5) {
-                    numberOfButtons -= 2;
-                } else if (numberOfButtons == 4 || numberOfButtons == 5) {
-                    numberOfButtons = 3;
+                if (n >= 5) {
+                    n -= 2;
+                } else if (n == 4 || n == 5) {
+                    n = 3;
                 }
+                //Assume don't have to re-query the number again and again.
+                // Publish only the final value: it is read without the AWT lock.
+                numberOfButtons = n;
             }
-            //Assume don't have to re-query the number again and again.
-            return numberOfButtons;
+            return n;
         } finally {
             awtUnlock();
         }
