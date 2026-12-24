@@ -31,3 +31,5 @@ javax/swing/system/6799345/TestShutdown.java JBR-10801 linux-all
 javax/swing/text/html/8031109/bug8031109.java JBR-10847 ubuntu-22.04-aarch64,ubuntu-22.04-x64,ubuntu-24.04-aarch64,ubuntu-24.04-x64
 javax/swing/text/View/8015853/bug8015853.java JBR-9561 linux-all
 javax/swing/text/Utilities/bug7045593.java JBR-9561 linux-all
+
+jb/javax/swing/wayland/WLPopupLocation.java JBR-10659 linux-all

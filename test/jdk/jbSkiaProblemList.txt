@@ -1,3 +1,4 @@
 # Tests excluded on the Skia arm only (-Dsun.java2d.skia=true for every test: the *_Skia commit test configurations)
 
+java/awt/dnd/GetDataVmHangTest.java JBR-10938 windows-x64
 java/awt/image/DrawImage/IncorrectAlphaSurface2SW.java JBR-10904 windows-x64

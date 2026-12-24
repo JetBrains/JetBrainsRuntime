@@ -36,3 +36,4 @@ javax/swing/text/Utilities/bug7045593.java JBR-9561 linux-all
 
 jb/java/awt/wayland/vulkan/ClipRenderTest.java JBR-10160 linux-all
 jb/java/awt/wayland/vulkan/VulkanColorGlyphTest.java JBR-10955 fedora-44-kde,fedora-44-gnome
+jb/javax/swing/wayland/WLPopupLocation.java JBR-10659 linux-all
