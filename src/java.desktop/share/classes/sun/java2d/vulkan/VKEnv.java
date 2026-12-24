@@ -72,7 +72,7 @@ public final class VKEnv {
     public static native long initPlatformWayland();
     public static native long initPlatformX11(long nativePtr);
     public static native long initPlatformWin32();
-    private static native VKGPU[] initNative(long platformData);
+    private static native VKGPU[] initNative(long platformData, boolean enableUnsupportedDevices);
 
     static class VKInitializationException extends RuntimeException {
         private static final long serialVersionUID = 7476713504086007145L;
@@ -101,22 +101,10 @@ public final class VKEnv {
         int newState = DISABLED;
         if (Options.vulkan) {
             try {
-                devices = initNative(getPlatformData.get());
+                devices = initNative(getPlatformData.get(), Options.enableUnsupportedDevices);
                 if (devices == null) {
-                    throw new VKInitializationException("Vulkan initialization failed, run with J2D_TRACE_LEVEL=2 for details.");
-                }
-                if (!Options.enableUnsupportedDevices) {
-                    // Remove unsupported devices from the device list.
-                    devices = Arrays.stream(devices).filter(device -> {
-                        VKGPU.Type type = device.getType();
-                        // Only HW devices are supported.
-                        return type == VKGPU.Type.DISCRETE_GPU || type == VKGPU.Type.INTEGRATED_GPU;
-                    }).toArray(VKGPU[]::new);
-                    if (devices.length == 0) {
-                        devices = null;
-                        throw new VKInitializationException("No supported Vulkan devices found, disabling Vulkan. " +
-                                "Provide -Dsun.java2d.vulkan.enableUnsupportedDevices=true to show unsupported devices (only use this for testing!).");
-                    }
+                    throw new VKInitializationException("Vulkan initialization failed, run with J2D_TRACE_LEVEL=2 for details. " +
+                            "Provide -Dsun.java2d.vulkan.enableUnsupportedDevices=true to enable unsupported devices (only use this for testing!).");
                 }
                 newState = ENABLED;
                 if (Options.accelsd) newState |= ACCELSD_BIT;
