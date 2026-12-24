@@ -23,9 +23,19 @@
 
 
 import java.awt.*;
+import java.awt.event.WindowEvent;
 
 
 public class FocusTransferDialogsTest {
+
+    private static final long START = System.nanoTime();
+
+    // JDK-8164473 diagnostics: was Dialog2 the focused window when it was closed?
+    static void log(String message) {
+        Window focused = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusedWindow();
+        System.err.printf("[%6d ms] %s (focused window: %s)%n",
+                          (System.nanoTime() - START) / 1_000_000, message, title(focused));
+    }
 
     class CustomDialog1 extends TestDialog {
 
@@ -61,8 +71,25 @@ public class FocusTransferDialogsTest {
 
         @Override
         public void doCloseAction() {
+            log("Dialog2: Close action, disposing");
             this.dispose();
         }
+
+        @Override
+        public void windowGainedFocus(WindowEvent event) {
+            log("Dialog2: windowGainedFocus, opposite: " + title(event.getOppositeWindow()));
+            super.windowGainedFocus(event);
+        }
+
+        @Override
+        public void windowLostFocus(WindowEvent event) {
+            log("Dialog2: windowLostFocus, opposite: " + title(event.getOppositeWindow()));
+            super.windowLostFocus(event);
+        }
+    }
+
+    private static String title(Window w) {
+        return w instanceof Dialog d ? d.getTitle() : String.valueOf(w);
     }
 
     class CustomDialog3 extends TestDialog {
@@ -169,9 +196,11 @@ public class FocusTransferDialogsTest {
 
                     dialog1.openGained.reset();
 
+                    log("clicking Dialog2 Close");
                     dialog2.clickCloseButton(robot);
                     robot.waitForIdle(delay);
 
+                    log("checking that Dialog1 Open button gained focus");
                     dialog1.checkOpenButtonFocusGained(true);
 
                     break;
