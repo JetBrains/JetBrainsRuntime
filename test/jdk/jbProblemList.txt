@@ -263,6 +263,7 @@ java/awt/datatransfer/DragImage/MultiResolutionDragImageTest.java 8080982 generi
 java/awt/datatransfer/DragUnicodeBetweenJVMTest/DragUnicodeBetweenJVMTest.java JBR-10994 windows-aarch64
 java/awt/datatransfer/HTMLTransferConsoleOutputTest.java 8237254,8354505 macosx-all,generic-all
 java/awt/datatransfer/ImageTransferCrashTest.java 8237253,8354505 macosx-all,generic-all
+java/awt/datatransfer/MissedHtmlAndRtfBug/MissedHtmlAndRtfBug.java JBR-10994 windows-aarch64
 java/awt/datatransfer/SystemFlavorMap/AddFlavorTest.java 8079268 linux-all
 java/awt/datatransfer/ClipboardPerformanceTest.java 8029022 windows-all
 java/awt/datatransfer/SystemSelection/SystemSelectionSwingTest.java JBR-6393 linux-5.18.2-arch1-1
