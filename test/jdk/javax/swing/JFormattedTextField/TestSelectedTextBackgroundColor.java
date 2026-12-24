@@ -128,7 +128,7 @@ public class TestSelectedTextBackgroundColor {
             robot.waitForIdle();
             robot.delay(500);
 
-            formattedTextField.selectAll();
+            SwingUtilities.invokeAndWait(formattedTextField::selectAll);
             robot.waitForIdle();
             robot.delay(500);
 
