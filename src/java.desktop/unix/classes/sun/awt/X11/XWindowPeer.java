@@ -1278,6 +1278,41 @@ class XWindowPeer extends XPanelPeer implements WindowPeer,
                     xwndpeer.requestWindowFocus();
                 }
             }
+        } else if (!vis && target instanceof Dialog && target == XKeyboardFocusManagerPeer.getInstance().getCurrentFocusedWindow()) {
+            /*
+             * JBR-10998. Unlike a simple window, a hidden dialog was active in the WM,
+             * so the WM picks the next active window itself, and it is not necessarily
+             * the dialog's owner (KWin and Mutter may activate an unrelated toplevel of
+             * the application). Ask the WM to activate the nearest owner that can take
+             * focus, as on Windows and macOS. Modal blocking has already been lifted by
+             * Dialog.hide() at this point.
+             */
+            returnFocusToOwnerOfHiddenDialog();
+        }
+    }
+
+    private void returnFocusToOwnerOfHiddenDialog() {
+        Window owner = ((Window)target).getOwner();
+        while (owner != null && !(owner.isVisible() && owner.isFocusableWindow())) {
+            owner = owner.getOwner();
+        }
+        if (owner == null) {
+            return;
+        }
+        XWindowPeer ownerPeer = AWTAccessor.getComponentAccessor().getPeer(owner);
+        if (ownerPeer == null || ownerPeer.isModalBlocked() || ownerPeer.isWMStateNetHidden()) {
+            return;
+        }
+        if (focusLog.isLoggable(PlatformLogger.Level.FINE)) {
+            focusLog.fine("Returning focus from hidden dialog " + this + " to its owner " + ownerPeer);
+        }
+        XNETProtocol netProtocol = XWM.getWM().getNETProtocol();
+        if (!ownerPeer.isSimpleWindow() && netProtocol != null && netProtocol.doActiveWindowProtocol()) {
+            // A decorated owner should be activated by the WM, so that its idea of the
+            // active window agrees with the X input focus.
+            netProtocol.setActiveWindow(ownerPeer.getWindow());
+        } else {
+            ownerPeer.requestWindowFocus();
         }
     }
 

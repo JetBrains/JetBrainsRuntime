@@ -364,8 +364,12 @@ final class XNETProtocol extends XProtocol implements XStateProtocol, XLayerProt
         return active() && checkProtocol(XA_NET_SUPPORTED, XA_NET_WM_MOVE_RESIZE);
     }
 
+    boolean doActiveWindowProtocol() {
+        return active() && checkProtocol(XA_NET_SUPPORTED, XA_NET_ACTIVE_WINDOW);
+    }
+
     public void setActiveWindow(long window) {
-        if (!active() || !checkProtocol(XA_NET_SUPPORTED, XA_NET_ACTIVE_WINDOW)) {
+        if (!doActiveWindowProtocol()) {
             return;
         }
 
