@@ -1569,6 +1569,7 @@ public class TransferHandler implements Serializable {
             state = null;
             component = null;
             lastPosition = null;
+            support = new TransferSupport(null, (DropTargetEvent) null);
         }
     }
 
