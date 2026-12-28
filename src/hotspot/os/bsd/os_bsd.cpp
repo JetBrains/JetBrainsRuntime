@@ -57,6 +57,7 @@
 #include "runtime/statSampler.hpp"
 #include "runtime/stubRoutines.hpp"
 #include "runtime/threadCritical.hpp"
+#include "runtime/threadWXSetters.inline.hpp"
 #include "runtime/threads.hpp"
 #include "runtime/timer.hpp"
 #include "services/attachListener.hpp"
@@ -987,7 +988,15 @@ void *os::Bsd::dlopen_helper(const char *filename, int mode) {
   assert(rtn == 0, "fegetenv must succeed");
 #endif // IA32
 
-  void * result= ::dlopen(filename, RTLD_LAZY);
+  void * result;
+  {
+    // See JDK-8326663 for the dyld and MAP_JIT interaction.
+    // dyld may change the per-thread MAP_JIT write protection while loading
+    // an image. Keep the native loader in execute mode, then restore
+    // HotSpot's tracked mode when dlopen() returns.
+    MACOS_AARCH64_ONLY(ThreadWXEnable wx(WXExec, Thread::current_or_null());)
+    result = ::dlopen(filename, RTLD_LAZY);
+  }
 
 #ifndef IA32
   if (result  != nullptr && ! IEEE_subnormal_handling_OK()) {
@@ -2519,7 +2528,12 @@ bool os::pd_dll_unload(void* libhandle, char* ebuf, int ebuflen) {
     ebuf[ebuflen - 1] = '\0';
   }
 
-  bool res = (0 == ::dlclose(libhandle));
+  bool res;
+  {
+    // See JDK-8326663 for the dyld and MAP_JIT interaction.
+    MACOS_AARCH64_ONLY(ThreadWXEnable wx(WXExec, Thread::current_or_null());)
+    res = (0 == ::dlclose(libhandle));
+  }
   if (!res) {
     // error analysis when dlopen fails
     const char* error_report = ::dlerror();
