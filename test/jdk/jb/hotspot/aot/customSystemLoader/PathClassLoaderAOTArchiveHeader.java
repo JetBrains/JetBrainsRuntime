@@ -24,12 +24,15 @@
 
 /*
  * @test
- * @summary Reject an AOT cache whose loader-role mask disagrees with its archived class sets.
+ * @summary Check the AOT archive header flag for custom system loader classes.
  * @requires vm.cds.supports.aot.class.linking
  * @requires vm.cds.write.archived.java.heap
  * @requires vm.flagless
  * @library /test/lib
- * @run main/othervm/timeout=600 PathClassLoaderAOTArchiveRoles
+ * @build jdk.test.whitebox.WhiteBox
+ * @run driver jdk.test.lib.helpers.ClassFileInstaller -jar WhiteBox.jar jdk.test.whitebox.WhiteBox
+ * @run main/othervm/timeout=600 -XX:+UnlockDiagnosticVMOptions -XX:+WhiteBoxAPI
+ *      -Xbootclasspath/a:WhiteBox.jar PathClassLoaderAOTArchiveHeader
  */
 
 import java.io.File;
@@ -48,19 +51,23 @@ import jdk.test.lib.compiler.CompilerUtils;
 import jdk.test.lib.process.OutputAnalyzer;
 import jdk.test.lib.process.ProcessTools;
 import jdk.test.lib.util.JarUtils;
+import jdk.test.whitebox.WhiteBox;
 import jtreg.SkippedException;
 
 // Requires the real PathClassLoader JAR as PathClassLoaderAOTLinking (-Dpathclassloader.jar=<path>).
-public class PathClassLoaderAOTArchiveRoles {
+public class PathClassLoaderAOTArchiveHeader {
     static final String LOADER = "com.intellij.util.lang.PathClassLoader";
-    static final int VERSION = 22;            // CURRENT_CDS_ARCHIVE_VERSION
-    static final int VERSION_OFFSET = 8;      // GenericCDSFileMapHeader: _magic, _crc, _version
-    static final Pattern ROLES = Pattern.compile("- aot_linked_loader_roles: +0x([0-9a-f]+)");
-    static final Pattern ROLES_OFFSET = Pattern.compile("- aot_linked_loader_roles_offset: +(\\d+)");
+    static final WhiteBox WB = WhiteBox.getWhiteBox();
+    static final int VERSION = WB.getCurrentCDSVersion();
+    static final Pattern CUSTOM_LOADER_FLAG = Pattern.compile("- has_custom_system_loader_classes: +(\\d+)");
     static final Pattern HEADER_VERSION = Pattern.compile("- version: +0x([0-9a-f]+)");
+    static int flagOffset;
+    static int versionOffset;
     static String classPath;
 
     public static void main(String[] args) throws Exception {
+        flagOffset = WB.getCDSOffsetForName("FileMapHeader::_has_custom_system_loader_classes");
+        versionOffset = WB.getCDSOffsetForName("GenericCDSFileMapHeader::_version");
         String jar = System.getProperty("pathclassloader.jar");
         if (jar == null || !Files.isRegularFile(Path.of(jar))) {
             throw new SkippedException("-Dpathclassloader.jar=<real PathClassLoader JAR> is required");
@@ -74,63 +81,52 @@ public class PathClassLoaderAOTArchiveRoles {
         JarUtils.createJarFile(appJar, Path.of("roles-classes"));
         classPath = pclJar + File.pathSeparator + appJar;
 
-        System.out.println("CASE: SYSTEM set: role mask 0x1, archive version " + VERSION);
+        System.out.println("CASE: archive with custom system loader classes");
         Header system = createCache("system", true, List.of());
-        check(system.roles == 0x1 && system.version == VERSION, "SYSTEM header " + system);
+        check(system.flag == 1 && system.version == VERSION, "custom system loader header " + system);
         replay(system.cache, "on", true, List.of()).shouldHaveExitValue(0)
             .shouldContain("Bound 5 AOT-linked class(es) in the custom system class loader")
             .shouldContain("APP_COMPLETED");
 
-        System.out.println("CASE: builtin-only archive (AOTLinkCustomSystemLoaderClasses off in all phases): role mask 0x0");
+        System.out.println("CASE: builtin-only archive");
         Header builtin = createCache("builtin", false, List.of());
-        check(builtin.roles == 0x0, "builtin-only header " + builtin);
+        check(builtin.flag == 0, "builtin-only header " + builtin);
         replay(builtin.cache, "on", false, List.of()).shouldHaveExitValue(0)
             .shouldContain("Using AOT-linked classes: true")
             .shouldNotContain("AOT-linked class(es) in the custom system class loader")
             .shouldContain("APP_COMPLETED");
 
-        System.out.println("CASE: no SYSTEM set (the loader refused the binding in training): role mask 0x0");
+        System.out.println("CASE: loader registration declined during training");
         Header none = createCache("none", true, List.of("-Didea.aot.class.loader.registration=false"));
-        check(none.roles == 0x0, "header without a SYSTEM set " + none);
+        check(none.flag == 0, "header without custom system loader classes " + none);
         replay(none.cache, "on", true, List.of()).shouldHaveExitValue(0)
             .shouldContain("Using AOT-linked classes: true")
             .shouldNotContain("AOT-linked class(es) in the custom system class loader")
             .shouldNotContain("to register, but it did not")
             .shouldContain("APP_COMPLETED");
 
-        for (int mask : new int[] {0x3, 0x2, 0x80000001}) {
-            String m = Integer.toHexString(mask);
-            String patched = patch(system, "roles-" + m, system.rolesOffset, mask);
-            for (String mode : new String[] {"on", "auto"}) {
-                System.out.println("CASE: unknown role bits 0x" + m + ", AOTMode=" + mode);
-                checkRejected(replay(patched, mode, true, List.of()), mode,
-                    "has AOT-linked classes for unknown loader roles (role mask 0x" + m + ", known 0x1)");
-            }
+        String unlisted = patch(system, "unlisted", flagOffset, new byte[] {0});
+        String phantom = patch(builtin, "phantom", flagOffset, new byte[] {1});
+        for (String mode : List.of("on", "auto")) {
+            System.out.println("CASE: archived classes with a cleared header flag, AOTMode=" + mode);
+            checkInconsistent(replay(unlisted, mode, true, List.of()));
+
+            System.out.println("CASE: header flag set without archived classes, AOTMode=" + mode);
+            checkInconsistent(replay(phantom, mode, true, List.of()));
         }
 
-        // Header and class table disagree: the whole cache is rejected (VM exit in on and auto).
-        String unlisted = patch(system, "unlisted", system.rolesOffset, 0x0);
-        String phantom = patch(builtin, "phantom", builtin.rolesOffset, 0x1);
-        for (String mode : new String[] {"on", "auto"}) {
-            System.out.println("CASE: SYSTEM set not listed in the header (mask 0x0), AOTMode=" + mode);
-            checkInconsistent(replay(unlisted, mode, true, List.of()), mode,
-                              "its header lists loader roles 0x0, its class table has 0x1");
-            System.out.println("CASE: SYSTEM role listed without a set (mask 0x1), AOTMode=" + mode);
-            checkInconsistent(replay(phantom, mode, true, List.of()), mode,
-                              "its header lists loader roles 0x1, its class table has 0x0");
-        }
-
-        String old = patch(system, "version-previous", VERSION_OFFSET, VERSION - 1);
-        for (String mode : new String[] {"on", "auto"}) {
+        byte[] previousVersion = ByteBuffer.allocate(Integer.BYTES).order(ByteOrder.nativeOrder())
+                                           .putInt(VERSION - 1).array();
+        String old = patch(system, "version-previous", versionOffset, previousVersion);
+        for (String mode : List.of("on", "auto")) {
             System.out.println("CASE: archive version " + (VERSION - 1) + ", AOTMode=" + mode);
             OutputAnalyzer out = replay(old, mode, true, List.of());
             checkRejected(out, mode, "version 0x" + Integer.toHexString(VERSION - 1)
                                      + " does not match the required version 0x" + Integer.toHexString(VERSION));
-            out.shouldNotContain("unknown loader roles");
         }
     }
 
-    record Header(String cache, int roles, int rolesOffset, int version) {}
+    record Header(String cache, int flag, int version) {}
 
     static Header createCache(String name, boolean linkFlag, List<String> extra) throws Exception {
         String config = name + ".aotconfig";
@@ -144,36 +140,28 @@ public class PathClassLoaderAOTArchiveRoles {
                                 "-Xlog:aot+map=info:file=" + map));
         java(linkFlag, assembly).shouldHaveExitValue(0);
         String header = Files.readString(Path.of(map));
-        Matcher r = ROLES.matcher(header);
-        Matcher o = ROLES_OFFSET.matcher(header);
-        Matcher v = HEADER_VERSION.matcher(header);
-        check(r.find() && o.find() && v.find(), "header fields in " + map);
-        Header h = new Header(cache, Integer.parseUnsignedInt(r.group(1), 16), Integer.parseInt(o.group(1)),
-                              Integer.parseInt(v.group(1), 16));
-        // The printed offsets are offsets in the in-memory header; they are file offsets only if the header starts
-        // the file. Check the file holds the printed values there before any field is patched.
-        check(readInt(cache, h.rolesOffset) == h.roles, "loader roles at file offset " + h.rolesOffset + " of " + h);
-        check(readInt(cache, VERSION_OFFSET) == h.version, "version at file offset " + VERSION_OFFSET + " of " + h);
+        Matcher flag = CUSTOM_LOADER_FLAG.matcher(header);
+        Matcher version = HEADER_VERSION.matcher(header);
+        check(flag.find() && version.find(), "header fields in " + map);
+
+        Header h = new Header(cache, Integer.parseInt(flag.group(1)), Integer.parseInt(version.group(1), 16));
+        try (RandomAccessFile f = new RandomAccessFile(cache, "r")) {
+            f.seek(flagOffset);
+            check(f.readUnsignedByte() == h.flag, "custom system loader flag in " + cache);
+            byte[] b = new byte[Integer.BYTES];
+            f.seek(versionOffset);
+            f.readFully(b);
+            check(ByteBuffer.wrap(b).order(ByteOrder.nativeOrder()).getInt() == h.version, "archive version in " + cache);
+        }
         return h;
     }
 
-    static int readInt(String cache, int offset) throws Exception {
-        try (RandomAccessFile f = new RandomAccessFile(cache, "r")) {
-            byte[] b = new byte[4];
-            f.seek(offset);
-            f.readFully(b);
-            return ByteBuffer.wrap(b).order(ByteOrder.nativeOrder()).getInt();
-        }
-    }
-
-    // A copy of the cache with a 4-byte header field replaced (header CRC is not verified by default).
-    static String patch(Header h, String name, int offset, int value) throws Exception {
+    static String patch(Header h, String name, int offset, byte[] value) throws Exception {
         Path copy = Path.of(name + ".aot").toAbsolutePath();
         Files.copy(Path.of(h.cache), copy, StandardCopyOption.REPLACE_EXISTING);
         try (RandomAccessFile f = new RandomAccessFile(copy.toFile(), "rw")) {
-            byte[] b = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(value).array();
             f.seek(offset);
-            f.write(b);
+            f.write(value);
         }
         return copy.toString();
     }
@@ -195,9 +183,9 @@ public class PathClassLoaderAOTArchiveRoles {
 
     // Detected after the archive is mapped: the whole cache is rejected through the unrecoverable loading
     // error path, so the VM exits before main in AOTMode=on and auto alike.
-    static void checkInconsistent(OutputAnalyzer out, String mode, String detail) {
+    static void checkInconsistent(OutputAnalyzer out) {
         out.shouldHaveExitValue(1)
-           .shouldContain("The AOT cache is inconsistent: " + detail)
+           .shouldContain("The AOT cache is inconsistent: header and class table disagree on custom system loader classes")
            .shouldContain("Unable to use AOT cache.")
            .shouldNotContain("AOT-linked class(es) in the custom system class loader")
            .shouldNotContain("SYSTEM_LOADER=")

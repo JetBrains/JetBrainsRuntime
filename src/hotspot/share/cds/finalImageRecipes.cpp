@@ -182,7 +182,7 @@ void FinalImageRecipes::load_all_classes(TRAPS) {
         SystemDictionaryShared::add_unregistered_class(THREAD, ik);
         SystemDictionaryShared::copy_unregistered_class_size_and_crc32(ik);
         // The class is not verified again at run time: keep the constraints of its verification.
-        SystemDictionaryShared::copy_unregistered_verification_constraints_from_preimage(ik);
+        SystemDictionaryShared::copy_verification_constraints_from_preimage(ik);
         if ((_cp_flags->at(i) & DEFINED_BY_CUSTOM_SYSTEM_LOADER) != 0) {
           AOTCustomSystemLoaderLinker::note_trained_class(ik);
           AOTCustomSystemLoaderLinker::request(ik, _cp_recipes->at(i), CHECK);

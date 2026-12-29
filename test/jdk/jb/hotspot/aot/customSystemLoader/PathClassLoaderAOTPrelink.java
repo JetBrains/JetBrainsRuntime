@@ -41,7 +41,6 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
-import jdk.test.lib.Platform;
 import jdk.test.lib.compiler.CompilerUtils;
 import jdk.test.lib.helpers.ClassFileInstaller;
 import jdk.test.lib.process.OutputAnalyzer;
@@ -86,9 +85,6 @@ public class PathClassLoaderAOTPrelink {
         System.out.println("CASE: prelinked cache");
         String prelinked = createCache("prelinked", List.of());
         OutputAnalyzer assembly = lastAssembly;
-        if (Platform.isDebugBuild()) {
-            assembly.shouldMatch("Verified [1-9][0-9]* archived SYSTEM member CP entries");
-        }
         for (String name : PUBLISHED) {
             assembly.shouldContain("] custom poc.link." + name + " prelinked");
         }

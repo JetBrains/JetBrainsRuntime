@@ -27,10 +27,11 @@
 #include "cds/archiveUtils.inline.hpp"
 #include "cds/cds_globals.hpp"
 #include "cds/cdsConfig.hpp"
-#include "cds/metaspaceShared.hpp"
+#include "cds/cdsProtectionDomain.hpp"
 #include "cds/runTimeClassInfo.hpp"
 #include "classfile/classFileStream.hpp"
 #include "classfile/classLoader.hpp"
+#include "classfile/classLoaderData.inline.hpp"
 #include "classfile/dictionary.hpp"
 #include "classfile/javaClasses.inline.hpp"
 #include "classfile/loaderConstraints.hpp"
@@ -51,6 +52,8 @@
 #include "oops/objArrayKlass.hpp"
 #include "oops/objArrayOop.inline.hpp"
 #include "oops/oopHandle.inline.hpp"
+#include "oops/resolvedFieldEntry.hpp"
+#include "oops/resolvedMethodEntry.hpp"
 #include "prims/jvmtiExport.hpp"
 #include "runtime/arguments.hpp"
 #include "runtime/atomic.hpp"
@@ -60,6 +63,7 @@
 #include "runtime/javaCalls.hpp"
 #include "runtime/mutexLocker.hpp"
 #include "runtime/os.hpp"
+#include "runtime/signature.hpp"
 #include "runtime/synchronizer.hpp"
 #include "runtime/vmOperations.hpp"
 #include "runtime/vmThread.hpp"
@@ -77,7 +81,7 @@ static const char* const SUPPORTED_PROFILE = "intellij.PathClassLoader/1";
 
 static const int TABLE_SIZE = 15889; // prime number
 
-// Flags per class in AOTLinkedRoleSet::prelinked() (one byte per class of the set).
+// Per-class flags stored in the prelinked array.
 static const u1 CLASS_PRELINKED = 1;     // linking result kept in the cache
 // Flag value 2 marked older caches that could retain member entries without the required loader constraints.
 static const u1 CLASS_CP_RESTRICTED = 4; // the current class and member CP policies were applied
@@ -602,8 +606,14 @@ int AOTCustomSystemLoaderLinker::class_resolution_determinism(InstanceKlass* hol
   return -1;
 }
 
-bool AOTCustomSystemLoaderLinker::allows_member_entries(InstanceKlass* holder) {
+bool AOTCustomSystemLoaderLinker::allows_member_entries(InstanceKlass* holder,
+                                                       const ResolvedMethodEntry* entry) {
   if (!AOTLinkCustomSystemLoaderClasses || !AOTPrelinkCustomSystemLoaderClasses) {
+    return false;
+  }
+  // Exclude invokehandle when writing the preimage, before the final
+  // set of AOT-linked classes is known.
+  if (entry != nullptr && entry->is_resolved(Bytecodes::_invokehandle)) {
     return false;
   }
   if (CDSConfig::is_dumping_preimage_static_archive()) {
@@ -613,6 +623,73 @@ bool AOTCustomSystemLoaderLinker::allows_member_entries(InstanceKlass* holder) {
     return is_candidate(holder);
   }
   return false;
+}
+
+static bool has_reference_in_signature(Symbol* signature, bool is_method) {
+  for (SignatureStream ss(signature, is_method); !ss.is_done(); ss.next()) {
+    if (ss.is_reference()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+#ifdef ASSERT
+static void verify_system_cp_target(InstanceKlass* holder, InstanceKlass* target) {
+  assert(target != nullptr, "a resolved CP entry must have a target");
+  assert(holder == target || holder->is_subtype_of(target) ||
+         ((target->defined_by_boot_loader() || target->defined_by_platform_loader()) &&
+          AOTClassLinker::is_candidate(target)),
+         "archived CP entry of %s targets %s", holder->external_name(), target->external_name());
+}
+#endif
+
+bool AOTCustomSystemLoaderLinker::can_archive_field_entry(ConstantPool* src_cp, ResolvedFieldEntry* entry) {
+  InstanceKlass* holder = src_cp->pool_holder();
+  if (!is_candidate(holder)) {
+    return true;
+  }
+
+  if (!is_candidate(entry->field_holder()) &&
+      has_reference_in_signature(src_cp->uncached_signature_ref_at(entry->constant_pool_index()), false)) {
+    return false;
+  }
+
+  assert(!entry->is_resolved(Bytecodes::_getstatic) && !entry->is_resolved(Bytecodes::_putstatic),
+         "static field entry archived for the custom system loader");
+  DEBUG_ONLY(verify_system_cp_target(holder, entry->field_holder());)
+  return true;
+}
+
+bool AOTCustomSystemLoaderLinker::can_archive_method_entry(ConstantPool* src_cp, ResolvedMethodEntry* entry) {
+  InstanceKlass* holder = src_cp->pool_holder();
+  if (!is_candidate(holder)) {
+    return true;
+  }
+
+  // A cached method entry need not preserve every defining loader checked by LinkResolver.
+  int cp_index = entry->constant_pool_index();
+  if (has_reference_in_signature(src_cp->uncached_signature_ref_at(cp_index), true)) {
+    return false;
+  }
+
+#ifdef ASSERT
+  assert(!entry->is_resolved(Bytecodes::_invokestatic) && !entry->is_resolved(Bytecodes::_invokehandle),
+         "unsupported method entry archived for the custom system loader");
+  if (entry->method() != nullptr) {
+    verify_system_cp_target(holder, entry->method()->method_holder());
+  }
+  if (entry->is_resolved(Bytecodes::_invokeinterface)) {
+    verify_system_cp_target(holder, entry->interface_klass());
+  }
+  if (entry->is_resolved(Bytecodes::_invokevirtual) && !entry->is_vfinal()) {
+    int klass_index = src_cp->uncached_klass_ref_index_at(cp_index);
+    InstanceKlass* target = entry->is_forced_virtual() ? vmClasses::Object_klass()
+        : InstanceKlass::cast(src_cp->resolved_klass_at(klass_index));
+    verify_system_cp_target(holder, target);
+  }
+#endif
+  return true;
 }
 
 void AOTCustomSystemLoaderLinker::select_candidates() {
@@ -709,9 +786,9 @@ void AOTCustomSystemLoaderLinker::write_to_archive(AOTLinkedClassTable* table) {
       break;
     }
   }
-  table->role_set(AOTLoaderRole::SYSTEM)->set_classes(ArchiveUtils::archive_array(&list));
-  table->role_set(AOTLoaderRole::SYSTEM)->set_loader_klass(ArchiveBuilder::current()->get_buffered_addr(_loader_klass));
-  table->role_set(AOTLoaderRole::SYSTEM)->set_descriptor(ArchiveUtils::archive_array(&descriptor));
+  table->custom_system_loader()->set_classes(ArchiveUtils::archive_array(&list));
+  table->custom_system_loader()->set_loader_klass(ArchiveBuilder::current()->get_buffered_addr(_loader_klass));
+  table->custom_system_loader()->set_descriptor(ArchiveUtils::archive_array(&descriptor));
   GrowableArray<u1> prelinked;
   // Test-only (-XX:+WhiteBoxAPI): -Djdk.test.aot.clearCPRestrictedMark=all|<binary name> writes the flag byte of all
   // classes, or of one class, without CLASS_CP_RESTRICTED; nothing else in the cache changes.
@@ -728,13 +805,13 @@ void AOTCustomSystemLoaderLinker::write_to_archive(AOTLinkedClassTable* table) {
     }
     prelinked.append(flags);
   }
-  table->role_set(AOTLoaderRole::SYSTEM)->set_prelinked(ArchiveUtils::archive_array(&prelinked));
+  table->custom_system_loader()->set_prelinked(ArchiveUtils::archive_array(&prelinked));
   if (_initiated->length() > 0) {
     GrowableArray<InstanceKlass*> initiated;
     for (int i = 0; i < _initiated->length(); i++) {
       initiated.append(_initiated->at(i));
     }
-    table->role_set(AOTLoaderRole::SYSTEM)->set_initiated(ArchiveUtils::archive_array(&initiated));
+    table->custom_system_loader()->set_initiated(ArchiveUtils::archive_array(&initiated));
   }
   log_info(aot, link)("wrote %d class(es) for category custom", list.length());
 }
@@ -764,24 +841,7 @@ bool AOTCustomSystemLoaderLinker::validate_runtime_configuration(const char* fil
 
 static bool is_replay() {
   return CDSConfig::is_using_aot_linked_classes() &&
-         AOTLinkedClassTable::for_static_archive()->role_set(AOTLoaderRole::SYSTEM)->classes() != nullptr;
-}
-
-// After the static archive is deserialized, before any set is used. The header validation checked the
-// configuration only for the roles in the header mask (validate_runtime_configuration), so a set of a role
-// that the header does not list was never checked, and a listed role without a set cannot come from a
-// correct assembly. Either way the archive is damaged or foreign, and no other part of it can be trusted:
-// the whole cache is rejected. The archive is already mapped, so this is the unrecoverable error path
-// (VM exit in AOTMode=on and auto alike).
-void AOTCustomSystemLoaderLinker::check_archived_roles(u4 header_roles) {
-  u4 table_roles = AOTLinkedClassTable::for_static_archive()->roles_with_classes();
-  if (header_roles == table_roles) {
-    return;
-  }
-  stringStream st;
-  st.print("The AOT cache is inconsistent: its header lists loader roles 0x%x, its class table has 0x%x",
-           header_roles, table_roles);
-  MetaspaceShared::unrecoverable_loading_error(st.base());
+         AOTLinkedClassTable::for_static_archive()->has_custom_system_loader_classes();
 }
 
 // Build the canonical descriptor text from the loader's arguments, or return a reason why
@@ -871,8 +931,8 @@ static void describe_mismatch(const char* recorded, const char* current, outputS
 // loader and no user callback. The loader must not be exposed to other threads until binding completes.
 static bool can_publish(AOTLinkedClassTable* table, InstanceKlass* loader_klass, Handle loader,
                         outputStream* reason, JavaThread* current) {
-  Array<InstanceKlass*>* classes = table->role_set(AOTLoaderRole::SYSTEM)->classes();
-  Array<InstanceKlass*>* initiated = table->role_set(AOTLoaderRole::SYSTEM)->initiated();
+  Array<InstanceKlass*>* classes = table->custom_system_loader()->classes();
+  Array<InstanceKlass*>* initiated = table->custom_system_loader()->initiated();
   for (int i = 0; initiated != nullptr && i < initiated->length(); i++) {
     InstanceKlass* k = initiated->at(i);
     InstanceKlass* found = SystemDictionary::find_instance_klass(current, k->name(), loader);
@@ -1024,8 +1084,8 @@ static int pinned_index(Symbol* name, oop loader) {
 // only the class, its supertypes and builtin classes, so that installing it never requires another class of the set.
 // Checked before the names are pinned; a cache without the marks is declined.
 static bool check_cp_marks(AOTLinkedClassTable* table, outputStream* reason) {
-  Array<InstanceKlass*>* classes = table->role_set(AOTLoaderRole::SYSTEM)->classes();
-  Array<u1>* flags = table->role_set(AOTLoaderRole::SYSTEM)->prelinked();
+  Array<InstanceKlass*>* classes = table->custom_system_loader()->classes();
+  Array<u1>* flags = table->custom_system_loader()->prelinked();
   int marks = flags == nullptr ? 0 : flags->length();
   if (marks != classes->length()) {
     reason->print("the cache has CP marks for %d of %d class(es) of the set", marks, classes->length());
@@ -1055,7 +1115,6 @@ enum RestorePausePoint { PAUSE_NONE, PAUSE_AFTER_CLAIM, PAUSE_BEFORE_DEFINE, PAU
 static Symbol* _pause_class = nullptr;
 static RestorePausePoint _pause_point = PAUSE_NONE;
 static volatile int _pause_state = 0; // 0: not reached, 1: paused, 2: released
-static volatile int _claim_waiters = 0;
 static int _fail_at_claim = 0;
 static bool _fail_without_message = false;
 static const char* _fail_before_define = nullptr;
@@ -1210,13 +1269,12 @@ jint AOTCustomSystemLoaderLinker::constraint_state(Symbol* name) {
   return LoaderConstraintTable::constraint_state_for_testing(name, loader_data);
 }
 
-// WhiteBox: 0 = paused?, 1 = release, 2 = number of threads waiting for a claim.
+// WhiteBox: 0 = check whether installation is paused, 1 = resume.
 jint AOTCustomSystemLoaderLinker::restore_control(jint op) {
   MonitorLocker ml(AOTCustomSystemLoaderRestore_lock);
   switch (op) {
   case 0: return _pause_state == 1 ? 1 : 0;
   case 1: _pause_state = 2; ml.notify_all(); return 1;
-  case 2: return _claim_waiters;
   default: return -1;
   }
 }
@@ -1247,7 +1305,6 @@ static volatile int _installs = 0;
 static void inject_publication_failure(InstanceKlass* ik, ClassLoaderData* loader_data, int count, TRAPS);
 
 static void claim(int index, InstanceKlass* ik, Handle loader, TRAPS);
-static void continue_install(int index, InstanceKlass* ik, Handle loader, TRAPS);
 static void withdraw(int index, InstanceKlass* ik, const char* reason, bool restored, JavaThread* current);
 
 // The class defined for the name of a withdrawn class, if any (the ordinary path defines it otherwise).
@@ -1288,7 +1345,7 @@ static void warn_class_file_load_hook_withdrawal() {
 }
 
 // Install a class after its archived supertypes. A withdrawn name is defined by the loader.
-static InstanceKlass* restore_class(int index, Handle loader, TRAPS) {
+InstanceKlass* AOTCustomSystemLoaderLinker::restore_class(int index, Handle loader, TRAPS) {
   InstanceKlass* ik = _set_classes->at(index);
   u1 state = Atomic::load_acquire(&_class_states[index]);
   if (state == CLASS_READY) {
@@ -1338,9 +1395,7 @@ static InstanceKlass* restore_class(int index, Handle loader, TRAPS) {
         recursive = true;
         break;
       }
-      _claim_waiters++;
       ml.wait();
-      _claim_waiters--;
     }
     if (!recursive && _class_states[index] != CLASS_WITHDRAWN) {
       _class_states[index] = CLASS_CLAIMED;
@@ -1371,9 +1426,22 @@ static InstanceKlass* restore_class(int index, Handle loader, TRAPS) {
   return ik;
 }
 
+// Keep the claim protocol in sync with SystemDictionaryShared::acquire_class_for_current_thread.
+static bool claim_class_loader_data(InstanceKlass* ik, Handle loader, Thread* current) {
+  assert(CDSConfig::is_using_aot_linked_classes(), "sanity");
+  assert(ik->defined_by_other_loaders() && !ik->is_hidden(), "sanity");
+  ClassLoaderData* loader_data = ClassLoaderData::class_loader_data(loader());
+  MutexLocker mu(current, SharedDictionary_lock);
+  if (ik->class_loader_data() != nullptr) {
+    return false;
+  }
+  ik->set_class_loader_data(loader_data);
+  return true;
+}
+
 // The first step of an install, after the restore-state claim: the CLD claim.
 static void claim(int index, InstanceKlass* ik, Handle loader, TRAPS) {
-  if (!SystemDictionaryShared::claim_aot_linked_custom_class(ik, loader, THREAD)) {
+  if (!claim_class_loader_data(ik, loader, THREAD)) {
     // the restore state is the only way to an archived class of the set
     aot_log_error(aot)("AOT-linked class of the custom system class loader claimed elsewhere");
     AOTLinkedClassBulkLoader::exit_on_failure("Unexpected failure when loading aot-linked classes.");
@@ -1406,14 +1474,33 @@ static void withdraw_after_failure(int index, InstanceKlass* ik, TRAPS) {
   THROW_HANDLE(error);
 }
 
-static void continue_install(int index, InstanceKlass* ik, Handle loader, TRAPS) {
+InstanceKlass* AOTCustomSystemLoaderLinker::restore_claimed(InstanceKlass* ik, Handle loader,
+                                                            Handle protection_domain, TRAPS) {
+  assert(CDSConfig::is_using_aot_linked_classes(), "sanity");
+  assert(ik->class_loader_data() == ClassLoaderData::class_loader_data(loader()), "claimed");
+  HandleMark hm(THREAD);
+  Handle lock_object = SystemDictionary::get_loader_lock_or_null(loader);
+  ObjectLocker ol(lock_object, THREAD);
+  PackageEntry* pkg_entry = CDSProtectionDomain::get_package_entry_from_class(ik, loader);
+  return SystemDictionary::restore_custom_set_class(ik, loader, protection_domain, pkg_entry, THREAD);
+}
+
+InstanceKlass* AOTCustomSystemLoaderLinker::define_restored(InstanceKlass* ik, Handle loader, TRAPS) {
+  assert(ik->is_unshareable_info_restored(), "restored");
+  HandleMark hm(THREAD);
+  Handle lock_object = SystemDictionary::get_loader_lock_or_null(loader);
+  ObjectLocker ol(lock_object, THREAD);
+  return SystemDictionary::find_or_define_instance_class(ik->name(), loader, ik, THREAD);
+}
+
+void AOTCustomSystemLoaderLinker::continue_install(int index, InstanceKlass* ik, Handle loader, TRAPS) {
   assert(_class_states[index] == CLASS_CLAIMED, "claimed");
   assert(!ik->has_archived_mirror_index(), "no archived mirror for a class of a custom loader");
   assert(!_restoring_on_this_thread, "a restore does not start another restore");
   ClassLoaderData* loader_data = java_lang_ClassLoader::loader_data_acquire(loader());
   Handle protection_domain(THREAD, _protection_domain.resolve());
   DEBUG_ONLY(_restoring_on_this_thread = true;)
-  InstanceKlass* restored = SystemDictionaryShared::restore_aot_linked_custom_class(ik, loader, protection_domain, THREAD);
+  InstanceKlass* restored = restore_claimed(ik, loader, protection_domain, THREAD);
   DEBUG_ONLY(_restoring_on_this_thread = false;)
   if (HAS_PENDING_EXCEPTION) {
     withdraw_after_failure(index, ik, THREAD);
@@ -1434,7 +1521,7 @@ static void continue_install(int index, InstanceKlass* ik, Handle loader, TRAPS)
     }
   }
   // ClassLoader.addClass and ClassLoad callbacks can run Java code and trigger another install.
-  InstanceKlass* actual = SystemDictionaryShared::define_aot_linked_custom_class(ik, loader, THREAD);
+  InstanceKlass* actual = define_restored(ik, loader, THREAD);
   if (HAS_PENDING_EXCEPTION) {
     if (SystemDictionary::find_instance_klass(THREAD, ik->name(), loader) == ik) {
       // A ClassLoad callback can fail after the class is already in the dictionary.
@@ -1604,9 +1691,9 @@ static void inject_publication_failure(InstanceKlass* ik, ClassLoaderData* loade
 }
 
 static void publish(AOTLinkedClassTable* table, Handle loader, Handle protection_domain, TRAPS) {
-  Array<InstanceKlass*>* classes = table->role_set(AOTLoaderRole::SYSTEM)->classes();
+  Array<InstanceKlass*>* classes = table->custom_system_loader()->classes();
   pin_set(classes, protection_domain);
-  Array<u1>* prelinked = table->role_set(AOTLoaderRole::SYSTEM)->prelinked();
+  Array<u1>* prelinked = table->custom_system_loader()->prelinked();
   StateTable* published = new (mtClass) StateTable();
   for (int i = 0; i < classes->length(); i++) {
     published->put(classes->at(i), prelinked != nullptr && (prelinked->at(i) & CLASS_PRELINKED) != 0);
@@ -1618,7 +1705,7 @@ static void publish(AOTLinkedClassTable* table, Handle loader, Handle protection
     // initiated classes of the loader, as when the loader delegates their names to its parent.
     // Then the super type checks below find them without calling the loader.
     MonitorLocker ml(THREAD, SystemDictionary_lock);
-    Array<InstanceKlass*>* initiated = table->role_set(AOTLoaderRole::SYSTEM)->initiated();
+    Array<InstanceKlass*>* initiated = table->custom_system_loader()->initiated();
     for (int i = 0; initiated != nullptr && i < initiated->length(); i++) {
       InstanceKlass* k = initiated->at(i);
       if (loader_data->dictionary()->find_class(THREAD, k->name()) == nullptr) {
@@ -1723,7 +1810,7 @@ jint AOTCustomSystemLoaderLinker::register_loader(Handle loader, Handle profile,
   }
 
   AOTLinkedClassTable* table = AOTLinkedClassTable::for_static_archive();
-  Array<char>* recorded = table->role_set(AOTLoaderRole::SYSTEM)->descriptor();
+  Array<char>* recorded = table->custom_system_loader()->descriptor();
   if (recorded == nullptr || strcmp(recorded->data(), text.base()) != 0) {
     stringStream mismatch;
     mismatch.print("loader descriptor mismatch: ");
@@ -1731,9 +1818,9 @@ jint AOTCustomSystemLoaderLinker::register_loader(Handle loader, Handle profile,
     return decline(mismatch.base(), replay);
   }
 
-  Array<InstanceKlass*>* classes = table->role_set(AOTLoaderRole::SYSTEM)->classes();
+  Array<InstanceKlass*>* classes = table->custom_system_loader()->classes();
   stringStream install_reason;
-  if (!can_publish(table, table->role_set(AOTLoaderRole::SYSTEM)->loader_klass(), loader, &install_reason, THREAD)) {
+  if (!can_publish(table, table->custom_system_loader()->loader_klass(), loader, &install_reason, THREAD)) {
     return decline(install_reason.base(), replay);
   }
   if (JvmtiExport::should_post_class_file_load_hook()) {

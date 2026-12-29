@@ -77,6 +77,7 @@ class Symbol;
 template <class E> class GrowableArray;
 
 class SystemDictionary : AllStatic {
+  friend class AOTCustomSystemLoaderLinker;
   friend class AOTLinkedClassBulkLoader;
   friend class BootstrapInfo;
   friend class LambdaProxyClassDictionary;
@@ -356,7 +357,7 @@ protected:
                                           const ClassFileStream *cfs,
                                           PackageEntry* pkg_entry,
                                           TRAPS);
-  // Restore a claimed SYSTEM class while the caller holds its class-loading lock.
+  // Restore a claimed class while the caller holds its class-loading lock.
   static InstanceKlass* restore_custom_set_class(InstanceKlass* ik,
                                                  Handle class_loader,
                                                  Handle protection_domain,

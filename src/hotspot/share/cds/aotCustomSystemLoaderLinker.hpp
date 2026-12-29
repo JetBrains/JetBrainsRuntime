@@ -30,9 +30,11 @@
 class AOTLinkedClassTable;
 class ConstantPool;
 class InstanceKlass;
+class ResolvedFieldEntry;
+class ResolvedMethodEntry;
 template <typename T> class Array;
 
-// AOT support for the SYSTEM role, currently implemented by PathClassLoader.
+// AOT support for a custom system class loader.
 //
 // Training binds the loader instance and records its descriptor.
 // Assembly selects compatible classes without constructing the loader, and
@@ -52,7 +54,10 @@ public:
   // -1: holder is outside this mechanism; 0: do not archive; 1: deterministic.
   static int class_resolution_determinism(InstanceKlass* holder,
                                          InstanceKlass* target) NOT_CDS_RETURN_(-1);
-  static bool allows_member_entries(InstanceKlass* holder) NOT_CDS_RETURN_(false);
+  static bool allows_member_entries(InstanceKlass* holder,
+                                    const ResolvedMethodEntry* entry = nullptr) NOT_CDS_RETURN_(false);
+  static bool can_archive_field_entry(ConstantPool* src_cp, ResolvedFieldEntry* entry) NOT_CDS_RETURN_(false);
+  static bool can_archive_method_entry(ConstantPool* src_cp, ResolvedMethodEntry* entry) NOT_CDS_RETURN_(false);
   // A class of the registered loader in training (training: that loader; assembly: the preimage flag), whether or not
   // it is linked later. Classes of other custom loaders follow the upstream policy.
   static bool is_trained_class(InstanceKlass* holder) NOT_CDS_RETURN_(false);
@@ -104,7 +109,6 @@ public:
 
   // Archive validation and the system-loader registration deadline.
   static bool validate_runtime_configuration(const char* file_type) NOT_CDS_RETURN_(true);
-  static void check_archived_roles(u4 header_roles) NOT_CDS_RETURN;
   static void check_registration(TRAPS) NOT_CDS_RETURN;
 
   // WhiteBox support and fault injection, enabled only through WhiteBoxAPI.
@@ -123,6 +127,13 @@ public:
   // Old-method bits: 1 vtable, 2 itable, 4 CP cache, 8 array vtables.
   // Returns -1 if the name does not belong to the set.
   static jint old_method_entries_for_testing(Symbol* name) NOT_CDS_RETURN_(-1);
+
+private:
+  static InstanceKlass* restore_class(int index, Handle loader, TRAPS);
+  static void continue_install(int index, InstanceKlass* ik, Handle loader, TRAPS);
+  static InstanceKlass* restore_claimed(InstanceKlass* ik, Handle loader,
+                                        Handle protection_domain, TRAPS);
+  static InstanceKlass* define_restored(InstanceKlass* ik, Handle loader, TRAPS);
 };
 
 #endif // SHARE_CDS_AOTCUSTOMSYSTEMLOADERLINKER_HPP

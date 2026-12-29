@@ -165,13 +165,6 @@ private:
                                  const ClassFileStream* cfs,
                                  TRAPS);
 
-  static bool claim_class_for_current_thread(InstanceKlass* ik, ClassLoaderData* loader_data, Thread* current);
-  static InstanceKlass* restore_claimed_class(InstanceKlass* ik,
-                                               Handle class_loader,
-                                               Handle protection_domain,
-                                               const ClassFileStream* cfs,
-                                               TRAPS);
-
   // Guaranteed to return non-null value for non-shared classes.
   // k must not be a shared class.
   static DumpTimeClassInfo* get_info(InstanceKlass* k);
@@ -185,7 +178,6 @@ private:
   static bool has_been_redefined(InstanceKlass* k);
   DEBUG_ONLY(static bool _class_loading_may_happen;)
 
-  static void copy_verification_constraints_from_preimage(InstanceKlass* klass);
   static void copy_linking_constraints_from_preimage(InstanceKlass* klass);
 
 public:
@@ -205,10 +197,6 @@ public:
   static InstanceKlass* find_or_load_shared_class(Symbol* class_name,
                                                Handle class_loader,
                                                TRAPS);
-  static bool claim_aot_linked_custom_class(InstanceKlass* ik, Handle class_loader, Thread* current);
-  static InstanceKlass* restore_aot_linked_custom_class(InstanceKlass* ik, Handle class_loader,
-                                                        Handle protection_domain, TRAPS);
-  static InstanceKlass* define_aot_linked_custom_class(InstanceKlass* ik, Handle class_loader, TRAPS);
 
   static void allocate_shared_data_arrays(int size, TRAPS);
 
@@ -261,7 +249,7 @@ public:
   static bool add_unregistered_class(Thread* current, InstanceKlass* k);
   static InstanceKlass* get_unregistered_class(Symbol* name);
   static void copy_unregistered_class_size_and_crc32(InstanceKlass* klass);
-  static void copy_unregistered_verification_constraints_from_preimage(InstanceKlass* klass);
+  static void copy_verification_constraints_from_preimage(InstanceKlass* klass);
   static void copy_custom_loader_constraints_from_preimage(InstanceKlass* klass);
 
   static void finish_exclusion_checks();

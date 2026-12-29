@@ -164,8 +164,7 @@ public class WhiteBox {
     Objects.requireNonNull(aClass);
     return getResolvedFieldEntriesCount0(aClass);
   }
-  // AOT-linked classes of the custom system loader, lazy installation: 0 = is the install paused (1/0),
-  // 1 = release the pause, 2 = number of threads waiting for a claimed class.
+  // 0 = check whether installation is paused, 1 = resume.
   public native int aotCustomLoaderRestoreControl(int op);
   // Restore state (0 ARCHIVED, 1 CLAIMED, 2 READY, 4 WITHDRAWN) << 8
   // | init_state (0 allocated, 1 loaded, ...); -1 if not pinned. Does not install the class.

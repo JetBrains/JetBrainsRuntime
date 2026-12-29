@@ -1508,6 +1508,7 @@ void SystemDictionary::define_instance_class(InstanceKlass* k, InstanceKlass* ol
     args.push_oop(Handle(THREAD, k->java_mirror()));
     JavaCalls::call(&result, m, &args, CHECK);
   }
+
   // Add to class hierarchy, and do possible deoptimizations.
   k->add_to_hierarchy(THREAD);
 
@@ -1617,6 +1618,7 @@ InstanceKlass* SystemDictionary::find_or_define_instance_class(Symbol* class_nam
     assert(defined_k != nullptr, "Should have a klass if there's no exception");
     k->class_loader_data()->add_to_deallocate_list(k);
   } else if (HAS_PENDING_EXCEPTION && find_instance_klass(THREAD, class_name, class_loader) != k) {
+    // A JVMTI ClassLoad callback can leave an exception after the class entered the dictionary: k stays defined.
     // Remove this InstanceKlass from the LoaderConstraintTable if added.
     LoaderConstraintTable::remove_failed_loaded_klass(k, class_loader_data(class_loader));
     assert(defined_k == nullptr, "Should not have a klass if there's an exception");

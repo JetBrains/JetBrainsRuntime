@@ -259,9 +259,8 @@ public class LazyApp {
             System.out.println("CONFLICT_AGAIN " + describe(call(() -> conflict(loader, args[3]))));
         }
         case "bindfailwaiters" -> {
-            // The install of Shared is paused after its claim; a conflicting constraint is added; two more
-            // requesters wait for the claim. The binding fails for each of them in turn: all three get the
-            // LinkageError, the class goes back to ARCHIVED and a later request fails the same way.
+            // Add a conflicting constraint while Shared is claimed.
+            // Two other requests wait on its class-loading lock until installation fails.
             ClassLoader loader = new ChildFirst(new URL[] {Path.of(args[1]).toUri().toURL()}, SCL);
             Req shared = start(() -> findLoaded("poc.lazy.Shared"));
             awaitPaused();
@@ -275,8 +274,7 @@ public class LazyApp {
             System.out.println("SHARED " + describe(result(shared)));
             System.out.println("WAITER1 " + describe(result(waiter1)));
             System.out.println("WAITER2 " + describe(result(waiter2)));
-            System.out.println("STATE_AFTER class=0x" + Integer.toHexString(WB.aotCustomLoaderClassState("poc.lazy.Shared"))
-                               + " waiters=" + WB.aotCustomLoaderRestoreControl(2));
+            System.out.println("STATE_AFTER class=0x" + Integer.toHexString(WB.aotCustomLoaderClassState("poc.lazy.Shared")));
             System.out.println("REQUEST1 " + describe(call(() -> Class.forName("poc.lazy.Shared", false, SCL))));
         }
         case "gcbind" -> {

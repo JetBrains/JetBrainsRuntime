@@ -227,7 +227,6 @@ class ConstantPoolCache: public MetaspaceObj {
   void remove_resolved_indy_entries_if_non_deterministic();
   void remove_resolved_method_entries_if_non_deterministic();
   bool can_archive_resolved_method(ConstantPool* src_cp, ResolvedMethodEntry* method_entry);
-  DEBUG_ONLY(static void log_verified_system_entries();)
 #endif
 
   // RedefineClasses support

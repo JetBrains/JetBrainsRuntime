@@ -154,37 +154,6 @@ InstanceKlass* SystemDictionaryShared::lookup_from_stream(Symbol* class_name,
                                           THREAD);
 }
 
-bool SystemDictionaryShared::claim_aot_linked_custom_class(InstanceKlass* ik,
-                                                            Handle class_loader,
-                                                            Thread* current) {
-  assert(CDSConfig::is_using_aot_linked_classes(), "sanity");
-  assert(ik->defined_by_other_loaders() && !ik->is_hidden(), "sanity");
-  return claim_class_for_current_thread(ik, ClassLoaderData::class_loader_data(class_loader()), current);
-}
-
-InstanceKlass* SystemDictionaryShared::restore_aot_linked_custom_class(InstanceKlass* ik,
-                                                                      Handle class_loader,
-                                                                      Handle protection_domain,
-                                                                      TRAPS) {
-  assert(CDSConfig::is_using_aot_linked_classes(), "sanity");
-  assert(ik->class_loader_data() == ClassLoaderData::class_loader_data(class_loader()), "claimed");
-  HandleMark hm(THREAD);
-  Handle lock_object = get_loader_lock_or_null(class_loader);
-  ObjectLocker ol(lock_object, THREAD);
-  PackageEntry* pkg_entry = CDSProtectionDomain::get_package_entry_from_class(ik, class_loader);
-  return restore_custom_set_class(ik, class_loader, protection_domain, pkg_entry, THREAD);
-}
-
-InstanceKlass* SystemDictionaryShared::define_aot_linked_custom_class(InstanceKlass* ik,
-                                                                     Handle class_loader,
-                                                                     TRAPS) {
-  assert(ik->is_unshareable_info_restored(), "restored");
-  HandleMark hm(THREAD);
-  Handle lock_object = get_loader_lock_or_null(class_loader);
-  ObjectLocker ol(lock_object, THREAD);
-  return find_or_define_instance_class(ik->name(), class_loader, ik, THREAD);
-}
-
 InstanceKlass* SystemDictionaryShared::acquire_class_for_current_thread(
                    InstanceKlass *ik,
                    Handle class_loader,
@@ -192,28 +161,19 @@ InstanceKlass* SystemDictionaryShared::acquire_class_for_current_thread(
                    const ClassFileStream *cfs,
                    TRAPS) {
   ClassLoaderData* loader_data = ClassLoaderData::class_loader_data(class_loader());
-  if (!claim_class_for_current_thread(ik, loader_data, THREAD)) {
-    return nullptr;
-  }
-  return restore_claimed_class(ik, class_loader, protection_domain, cfs, THREAD);
-}
 
-bool SystemDictionaryShared::claim_class_for_current_thread(InstanceKlass* ik,
-                                                            ClassLoaderData* loader_data,
-                                                            Thread* current) {
-  MutexLocker mu(current, SharedDictionary_lock);
-  if (ik->class_loader_data() != nullptr) {
-    return false;
-  }
-  ik->set_class_loader_data(loader_data);
-  return true;
-}
+  {
+    MutexLocker mu(THREAD, SharedDictionary_lock);
+    if (ik->class_loader_data() != nullptr) {
+      //    ik is already loaded (by this loader or by a different loader)
+      // or ik is being loaded by a different thread (by this loader or by a different loader)
+      return nullptr;
+    }
 
-InstanceKlass* SystemDictionaryShared::restore_claimed_class(InstanceKlass* ik,
-                                                            Handle class_loader,
-                                                            Handle protection_domain,
-                                                            const ClassFileStream* cfs,
-                                                            TRAPS) {
+    // No other thread has acquired this yet, so give it to *this thread*
+    ik->set_class_loader_data(loader_data);
+  }
+
   // No longer holding SharedDictionary_lock
   // No need to lock, as <ik> can be held only by a single thread.
 
@@ -528,15 +488,6 @@ void SystemDictionaryShared::copy_unregistered_class_size_and_crc32(InstanceKlas
   DumpTimeClassInfo* info = get_info(klass);
   info->_clsfile_size = record->crc()->_clsfile_size;
   info->_clsfile_crc32 = record->crc()->_clsfile_crc32;
-}
-
-// An unregistered class from the preimage is not loaded during the AOT assembly, so its dumptime
-// info is not created by init_dumptime_info_from_preimage(). Its verification constraints must still
-// be kept: the class is rewritten and is not verified again when it is loaded at run time.
-void SystemDictionaryShared::copy_unregistered_verification_constraints_from_preimage(InstanceKlass* klass) {
-  precond(CDSConfig::is_dumping_final_static_archive());
-  precond(klass->is_shared() && klass->defined_by_other_loaders());
-  copy_verification_constraints_from_preimage(klass);
 }
 
 void SystemDictionaryShared::set_shared_class_misc_info(InstanceKlass* k, ClassFileStream* cfs) {
@@ -1061,7 +1012,6 @@ bool SystemDictionaryShared::check_linking_constraints(Thread* current, Instance
 // Assembly runs without the custom loader, so copy its constraints by loader type.
 void SystemDictionaryShared::copy_custom_loader_constraints_from_preimage(InstanceKlass* klass) {
   assert(CDSConfig::is_dumping_final_static_archive(), "sanity");
-  copy_verification_constraints_from_preimage(klass);
   RunTimeClassInfo* rt_info = RunTimeClassInfo::get_for(klass);
   DumpTimeClassInfo* dt_info = get_info(klass);
   for (int i = 0; i < rt_info->num_loader_constraints(); i++) {
@@ -1127,7 +1077,7 @@ public:
       if (_is_builtin && info._klass->is_hidden()) {
         // skip
       } else if (!_is_builtin && AOTCustomSystemLoaderLinker::is_candidate(info._klass)) {
-        // SYSTEM classes are restored only through the bound loader.
+        // These classes are restored only through the bound system loader.
       } else {
         _writer->add(hash, delta);
       }

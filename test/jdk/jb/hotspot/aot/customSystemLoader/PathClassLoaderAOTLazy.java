@@ -231,13 +231,13 @@ public class PathClassLoaderAOTLazy {
                 }
             }
         }
-        System.out.println("CASE: constraint before the define with two waiting requesters: each attempt fails at the define");
+        System.out.println("CASE: conflicting constraint with two requests waiting on the class-loading lock");
         lazy("bindfailwaiters", List.of(SHARED_PAUSE + "after-claim", childJar))
             .shouldContain("CONFLICT value api")
             .shouldContain("SHARED java.lang.LinkageError: " + defineFailure)
             .shouldContain("WAITER1 java.lang.LinkageError: " + defineFailure)
             .shouldContain("WAITER2 class null")
-            .shouldContain("STATE_AFTER class=0x400 waiters=0")
+            .shouldContain("STATE_AFTER class=0x400")
             .shouldContain("REQUEST1 java.lang.LinkageError: " + defineFailure);
         System.out.println("CASE: class unloading GC while Shared is restored and not defined");
         List<String> gc = new ArrayList<>(List.of(SHARED_PAUSE + "before-define", "-Xlog:class+unload=info"));

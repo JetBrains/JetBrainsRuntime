@@ -27,8 +27,8 @@
 #include "cds/aotClassLinker.hpp"
 #include "cds/aotClassLocation.hpp"
 #include "cds/aotConstantPoolResolver.hpp"
-#include "cds/aotCustomSystemLoaderLinker.hpp"
 #include "cds/aotLinkedClassBulkLoader.hpp"
+#include "cds/aotLinkedClassTable.hpp"
 #include "cds/aotLogging.hpp"
 #include "cds/aotReferenceObjSupport.hpp"
 #include "cds/archiveBuilder.hpp"
@@ -1995,7 +1995,12 @@ void MetaspaceShared::initialize_shared_spaces() {
   intptr_t* array = (intptr_t*)buffer;
   ReadClosure rc(&array, (intptr_t)SharedBaseAddress);
   serialize(&rc);
-  AOTCustomSystemLoaderLinker::check_archived_roles(static_mapinfo->header()->aot_linked_loader_roles());
+  // The archive is already mapped, so even AOTMode=auto cannot fall back here.
+  if (static_mapinfo->header()->has_custom_system_loader_classes() !=
+      AOTLinkedClassTable::for_static_archive()->has_custom_system_loader_classes()) {
+    unrecoverable_loading_error("The AOT cache is inconsistent: header and class table "
+                                "disagree on custom system loader classes");
+  }
 
   // Finish up archived heap initialization. These must be
   // done after ReadClosure.
