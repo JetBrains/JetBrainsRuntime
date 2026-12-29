@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 JetBrains s.r.o.
+ * Copyright 2025, 2026 JetBrains s.r.o.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -117,6 +117,8 @@ public class WLDropTargetContextPeer extends SunDropTargetContextPeer {
     @Override
     protected Object getNativeData(long format) throws IOException {
         var dataTransferer = (WLDataTransferer) WLDataTransferer.getInstance();
+        WLDataOffer offer;
+        String matchedMime = null;
 
         synchronized (this) {
             if (log.isLoggable(PlatformLogger.Level.FINE)) {
@@ -130,14 +132,24 @@ public class WLDropTargetContextPeer extends SunDropTargetContextPeer {
             // Since one format can be mapped to multiple mimes, we need to iterate over all of them.
             for (var mime : currentOffer.getMimes()) {
                 if (dataTransferer.getFormatForNativeAsLong(mime) == format) {
-                    return currentOffer.receiveData(mime);
+                    matchedMime = mime;
+                    break;
                 }
             }
+
+            if (matchedMime == null) {
+                log.warning("getNativeData(): unknown format, format = " + format + ", currentOffer = " + currentOffer);
+                throw new IOException("Unknown format " + format + ", aka " + dataTransferer.getNativeForFormat(format));
+            }
+
+            offer = currentOffer.ref();
         }
 
-        log.warning("getNativeData(): unknown format, format = " + format + ", currentOffer = " + currentOffer);
-
-        throw new IOException("Unknown format " + format + ", aka " + dataTransferer.getNativeForFormat(format));
+        try {
+            return offer.receiveData(matchedMime);
+        } finally {
+            offer.unref();
+        }
     }
 
     @Override

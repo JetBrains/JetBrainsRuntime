@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 JetBrains s.r.o.
+ * Copyright 2025, 2026 JetBrains s.r.o.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -104,7 +104,7 @@ public class WLDataDevice {
     private static native void startDragImpl(long nativePtr, long dataOfferNativePtr,
                                              long originSurfaceNativePtr, long serial);
     private static native void performDeletionsOnEDTImpl(long nativePtr);
-    private static native boolean waitUntilReadableImpl(int fd, int timeoutMs);
+    private static native boolean waitUntilReadableImpl(int fd, int timeoutMs) throws IOException;
 
     public boolean isProtocolSupported(int protocol) {
         return isProtocolSupportedImpl(nativePtr, protocol);
@@ -189,7 +189,8 @@ public class WLDataDevice {
         }
     }
 
-    private static final int DEFAULT_BUFFER_SIZE = 4096;
+    private static final int INITIAL_BUFFER_SIZE = 4096;
+    private static final int MAX_CHUNK_SIZE = 65536;
     private static final int MAX_BUFFER_SIZE = Integer.MAX_VALUE - 8;
 
     /**
@@ -199,23 +200,25 @@ public class WLDataDevice {
         FileDescriptor javaFD = new FileDescriptor();
         jdk.internal.access.SharedSecrets.getJavaIOFileDescriptorAccess().set(javaFD, fd);
         try (var in = new FileInputStream(javaFD)) {
-            int len = Integer.MAX_VALUE;
             List<byte[]> bufs = null;
             byte[] result = null;
             int total = 0;
-            int remaining = len;
-            int n;
+            int remaining = Integer.MAX_VALUE;
+            int chunkSize = INITIAL_BUFFER_SIZE;
+            int n = 0;
             do {
-                byte[] buf = new byte[Math.min(remaining, DEFAULT_BUFFER_SIZE)];
+                byte[] buf = new byte[Math.min(remaining, chunkSize)];
                 int nread = 0;
 
-                boolean readable = waitUntilReadableImpl(fd, timeoutMs);
-                if (!readable) {
-                    throw new IOException("Timeout waiting for Wayland data transfer pipe");
-                }
+                while (nread < buf.length) {
+                    if (!waitUntilReadableImpl(fd, timeoutMs)) {
+                        throw new IOException("Timeout waiting for Wayland data transfer pipe after " + timeoutMs + " ms");
+                    }
 
-                while ((n = in.read(buf, nread,
-                        Math.min(buf.length - nread, remaining))) > 0) {
+                    n = in.read(buf, nread, buf.length - nread);
+                    if (n < 0) {
+                        break;
+                    }
                     nread += n;
                     remaining -= n;
                 }
@@ -226,6 +229,8 @@ public class WLDataDevice {
                     }
                     if (nread < buf.length) {
                         buf = Arrays.copyOfRange(buf, 0, nread);
+                    } else if (chunkSize < MAX_CHUNK_SIZE) {
+                        chunkSize = Math.min(chunkSize * 2, MAX_CHUNK_SIZE);
                     }
                     total += nread;
                     if (result == null) {

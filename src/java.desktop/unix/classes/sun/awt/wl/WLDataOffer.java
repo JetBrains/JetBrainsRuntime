@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 JetBrains s.r.o.
+ * Copyright 2025, 2026 JetBrains s.r.o.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,6 +25,7 @@
 
 package sun.awt.wl;
 
+import sun.awt.UNIXToolkit;
 import sun.util.logging.PlatformLogger;
 
 import java.io.IOException;
@@ -134,7 +135,7 @@ public class WLDataOffer {
         // Otherwise an exception should be thrown from native code
         assert fd != -1 : "An invalid file descriptor received from the native code";
 
-        int timeoutMs = 100;
+        int timeoutMs = UNIXToolkit.getDatatransferTimeout();
         return WLDataDevice.readAllBytesFromFd(fd, timeoutMs);
     }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 JetBrains s.r.o.
+ * Copyright 2023, 2026 JetBrains s.r.o.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,13 +28,18 @@ import sun.awt.datatransfer.DataTransferer;
 import sun.awt.datatransfer.SunClipboard;
 import sun.util.logging.PlatformLogger;
 
+import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.FlavorTable;
 import java.awt.datatransfer.Transferable;
+import java.awt.datatransfer.UnsupportedFlavorException;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 public final class WLClipboard extends SunClipboard {
     private static final PlatformLogger log = PlatformLogger.getLogger("sun.awt.wl.WLClipboard");
@@ -240,6 +245,82 @@ public final class WLClipboard extends SunClipboard {
         trySetPendingWaylandContents();
     }
 
+    private static final Transferable EMPTY_TRANSFERABLE = new Transferable() {
+        private static final DataFlavor[] EMPTY_FLAVORS = new DataFlavor[0];
+
+        @Override
+        public DataFlavor[] getTransferDataFlavors() {
+            return EMPTY_FLAVORS;
+        }
+
+        @Override
+        public boolean isDataFlavorSupported(DataFlavor flavor) {
+            return false;
+        }
+
+        @Override
+        public Object getTransferData(DataFlavor flavor) throws UnsupportedFlavorException {
+            throw new UnsupportedFlavorException(flavor);
+        }
+    };
+
+    /**
+     * Returns the current clipboard contents without holding {@code this} monitor
+     * while reading data from Wayland pipes. Native formats are fetched lazily on
+     * {@link Transferable#getTransferData(DataFlavor)} while the underlying Wayland
+     * offer remains active; once the clipboard selection changes (or is re-offered
+     * on focus change without {@code ext-data-control-v1}), uncached flavors fail
+     * with {@link IOException} while already cached flavors remain readable.
+     */
+    @Override
+    public Transferable getContents(Object requestor) {
+        WLDataOffer offer;
+        List<String> mimes;
+        synchronized (this) {
+            if (contents != null) {
+                return contents;
+            }
+            if (clipboardDataOfferedToUs == null) {
+                return EMPTY_TRANSFERABLE;
+            }
+            offer = clipboardDataOfferedToUs;
+            mimes = offer.getMimes();
+        }
+        if (mimes.isEmpty()) {
+            return EMPTY_TRANSFERABLE;
+        }
+        return new WLClipboardTransferable(offer, mimes);
+    }
+
+    private static long[] mimesToFormats(List<String> mimes) {
+        if (mimes.isEmpty()) {
+            return new long[0];
+        }
+
+        WLDataTransferer wlDataTransferer = (WLDataTransferer) DataTransferer.getInstance();
+        var formatsSet = new LinkedHashSet<Long>(mimes.size());
+        boolean utf8Added = false;
+        for (var mime : mimes) {
+            if (utf8Mimes.contains(mime)) {
+                if (!utf8Added) {
+                    for (String utf8Mime : utf8Mimes) {
+                        formatsSet.add(wlDataTransferer.getFormatForNativeAsLong(utf8Mime));
+                    }
+                    utf8Added = true;
+                }
+            } else {
+                formatsSet.add(wlDataTransferer.getFormatForNativeAsLong(mime));
+            }
+        }
+
+        long[] formats = new long[formatsSet.size()];
+        int i = 0;
+        for (long format : formatsSet) {
+            formats[i++] = format;
+        }
+        return formats;
+    }
+
     /**
      * Returns zero-length array (not null) if the number of available formats is zero.
      *
@@ -247,7 +328,6 @@ public final class WLClipboard extends SunClipboard {
      */
     @Override
     protected long[] getClipboardFormats() {
-        WLDataTransferer wlDataTransferer = (WLDataTransferer) DataTransferer.getInstance();
         List<String> mimes;
         synchronized (this) {
             if (clipboardDataOfferedToUs == null) {
@@ -257,18 +337,7 @@ public final class WLClipboard extends SunClipboard {
             mimes = clipboardDataOfferedToUs.getMimes();
         }
 
-        var formatsSet = new LinkedHashSet<Long>();
-        for (var mime : mimes) {
-            if (utf8Mimes.contains(mime)) {
-                for (String utf8Mime : utf8Mimes) {
-                    formatsSet.add(wlDataTransferer.getFormatForNativeAsLong(utf8Mime));
-                }
-            } else {
-                formatsSet.add(wlDataTransferer.getFormatForNativeAsLong(mime));
-            }
-        }
-
-        return formatsSet.stream().mapToLong(Long::longValue).toArray();
+        return mimesToFormats(mimes);
     }
 
     /**
@@ -280,8 +349,41 @@ public final class WLClipboard extends SunClipboard {
      */
     @Override
     protected byte[] getClipboardData(long format) throws IOException {
+        WLDataOffer offer;
+        synchronized (this) {
+            if (clipboardDataOfferedToUs == null) {
+                throw new IOException("No clipboard data available");
+            }
+            offer = clipboardDataOfferedToUs.ref();
+        }
+        return receiveAndUnref(offer, format);
+    }
+
+    private byte[] getOfferData(WLDataOffer expectedOffer, long format) throws IOException {
+        if (expectedOffer == null) {
+            throw new IOException("Clipboard contents are no longer available");
+        }
+
+        WLDataOffer offer;
+        synchronized (this) {
+            if (clipboardDataOfferedToUs != expectedOffer) {
+                throw new IOException("Clipboard contents are no longer available");
+            }
+            offer = clipboardDataOfferedToUs.ref();
+        }
+        return receiveAndUnref(offer, format);
+    }
+
+    private static byte[] receiveAndUnref(WLDataOffer offer, long format) throws IOException {
+        try {
+            return receiveOfferData(offer, format);
+        } finally {
+            offer.unref();
+        }
+    }
+
+    private static byte[] receiveOfferData(WLDataOffer offer, long format) throws IOException {
         final WLDataTransferer wlDataTransferer = (WLDataTransferer) DataTransferer.getInstance();
-        WLDataOffer offer = null;
         boolean isUtf8Format = false;
         for (String utf8Mime : utf8Mimes) {
             if (wlDataTransferer.getFormatForNativeAsLong(utf8Mime) == format) {
@@ -290,40 +392,95 @@ public final class WLClipboard extends SunClipboard {
             }
         }
 
-        try {
-            synchronized (this) {
-                offer = clipboardDataOfferedToUs.ref();
+        // Iterate over all mime types, since the mapping between mime types and java formats might not be 1:1
+        List<String> suitableMimes = new ArrayList<>();
+        for (String mime : offer.getMimes()) {
+            long curFormat = wlDataTransferer.getFormatForNativeAsLong(mime);
+            boolean isUtf8String = isUtf8Format && utf8Mimes.contains(mime);
+            if (curFormat == format || isUtf8String) {
+                suitableMimes.add(mime);
             }
+        }
 
-            // Iterate over all mime types, since the mapping between mime types and java formats might not be 1:1
-            List<String> suitableMimes = new ArrayList<>();
-            for (String mime : offer.getMimes()) {
-                long curFormat = wlDataTransferer.getFormatForNativeAsLong(mime);
-                boolean isUtf8String = isUtf8Format && utf8Mimes.contains(mime);
-                if (curFormat == format || isUtf8String) {
-                    suitableMimes.add(mime);
+        if (suitableMimes.isEmpty()) {
+            throw new IOException("No appropriate mime type found for WLClipboard with format = " + format);
+        }
+
+        if (isUtf8Format) {
+            // Prefer certain, more standardized spellings of "a UTF-8 string" over others
+            // This is a workaround for several issues (JBR-8912, JBR-10230)
+            for (String utf8Mime : utf8Mimes) {
+                if (suitableMimes.contains(utf8Mime)) {
+                    return offer.receiveData(utf8Mime);
                 }
             }
+        }
 
-            if (suitableMimes.isEmpty()) {
-                throw new IOException("No appropriate mime type found for WLClipboard.getClipboardData with format = " + format);
+        return offer.receiveData(suitableMimes.getFirst());
+    }
+
+    private final class WLClipboardTransferable implements Transferable {
+        private final WeakReference<WLDataOffer> offerRef;
+        private final Map<DataFlavor, Long> flavorsToFormat;
+        private final DataFlavor[] flavors;
+        // Maps native format ID to a per-format fetch/cache slot. Guarded by 'cachedData'.
+        private final Map<Long, FormatSlot> cachedData = new HashMap<>();
+
+        private static final class FormatSlot {
+            // Either byte[] or IOException once fetched. Guarded by 'this'.
+            Object data;
+        }
+
+        WLClipboardTransferable(WLDataOffer offer, List<String> mimes) {
+            this.offerRef = new WeakReference<>(offer);
+            long[] formats = mimesToFormats(mimes);
+            this.flavorsToFormat = DataTransferer.getInstance()
+                    .getFlavorsForFormats(formats, SunClipboard.getDefaultFlavorTable());
+            this.flavors = DataTransferer.setToSortedDataFlavorArray(flavorsToFormat.keySet());
+        }
+
+        @Override
+        public DataFlavor[] getTransferDataFlavors() {
+            return flavors.clone();
+        }
+
+        @Override
+        public boolean isDataFlavorSupported(DataFlavor flavor) {
+            return flavor != null && flavorsToFormat.containsKey(flavor);
+        }
+
+        @Override
+        public Object getTransferData(DataFlavor flavor)
+                throws UnsupportedFlavorException, IOException {
+            if (flavor == null) {
+                throw new UnsupportedFlavorException(null);
+            }
+            Long format = flavorsToFormat.get(flavor);
+            if (format == null) {
+                throw new UnsupportedFlavorException(flavor);
             }
 
-            if (isUtf8Format) {
-                // Prefer certain, more standardized spellings of "a UTF-8 string" over others
-                // This is a workaround for several issues (JBR-8912, JBR-10230)
-                for (String utf8Mime : utf8Mimes) {
-                    if (suitableMimes.contains(utf8Mime)) {
-                        return offer.receiveData(utf8Mime);
+            FormatSlot slot;
+            synchronized (cachedData) {
+                slot = cachedData.computeIfAbsent(format, k -> new FormatSlot());
+            }
+
+            Object data;
+            synchronized (slot) {
+                if (slot.data == null) {
+                    try {
+                        slot.data = getOfferData(offerRef.get(), format);
+                    } catch (IOException e) {
+                        slot.data = e;
                     }
                 }
+                data = slot.data;
             }
 
-            return offer.receiveData(suitableMimes.getFirst());
-        } finally {
-            if (offer != null) {
-                offer.unref();
+            if (data instanceof IOException ioe) {
+                throw new IOException("Exception fetching data: ", ioe);
             }
+            return DataTransferer.getInstance().translateBytes((byte[]) data, flavor, format, this);
         }
     }
 

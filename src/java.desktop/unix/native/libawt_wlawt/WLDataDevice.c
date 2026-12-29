@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, JetBrains s.r.o.. All rights reserved.
+ * Copyright (c) 2025, 2026, JetBrains s.r.o.. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,10 +24,14 @@
  */
 
 #include <assert.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <pthread.h>
 #include <poll.h>
+#include <time.h>
 
 #include "JNIUtilities.h"
 #include "WLToolkit.h"
@@ -1220,18 +1224,46 @@ Java_sun_awt_wl_WLDataDevice_waitUntilReadableImpl(JNIEnv *env, jclass clazz, ji
 {
     struct pollfd pollfd = {0};
     pollfd.fd = fd;
-    pollfd.events = POLLIN | POLLERR;
+    pollfd.events = POLLIN;
 
+    struct timespec deadline = {0};
+    bool hasDeadline = timeoutMs >= 0 && clock_gettime(CLOCK_MONOTONIC, &deadline) == 0;
+    if (hasDeadline) {
+        deadline.tv_sec += timeoutMs / 1000;
+        deadline.tv_nsec += (timeoutMs % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
+    }
+
+    int remainingMs = timeoutMs;
     while (1) {
-        int ret = poll(&pollfd, 1, timeoutMs);
+        int ret = poll(&pollfd, 1, remainingMs);
         if (ret == -1) {
             if (errno == EINTR) {
+                if (hasDeadline) {
+                    struct timespec now = {0};
+                    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                        int64_t diffNs = ((int64_t) deadline.tv_sec - (int64_t) now.tv_sec) * 1000000000LL
+                                         + ((int64_t) deadline.tv_nsec - (int64_t) now.tv_nsec);
+                        if (diffNs <= 0) {
+                            return JNI_FALSE;
+                        }
+                        int64_t diffMs = (diffNs + 999999LL) / 1000000LL;
+                        remainingMs = (diffMs > INT_MAX) ? INT_MAX : (int) diffMs;
+                    }
+                }
                 continue;
             }
+            JNU_ThrowIOExceptionWithMessageAndLastError(env, "poll");
+            return JNI_FALSE;
+        }
+        if (ret == 0) {
             return JNI_FALSE;
         }
 
-        return !!(pollfd.revents & (POLLIN | POLLERR));
+        return !!(pollfd.revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL));
     }
 }
 
