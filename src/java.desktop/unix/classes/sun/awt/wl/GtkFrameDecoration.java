@@ -36,6 +36,8 @@ import java.awt.Insets;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
+import java.awt.geom.Point2D;
 import java.awt.Transparency;
 import java.awt.image.BufferedImage;
 import java.awt.image.ColorModel;
@@ -108,12 +110,13 @@ public class GtkFrameDecoration extends FullFrameDecorationHelper {
         WritableRaster raster = Raster.createPackedRaster(dataBuffer, nativeW, nativeH, nativeW, bands, null);
         ColorModel cm = peer.getGraphicsConfiguration().getColorModel(Transparency.TRANSLUCENT);
         BufferedImage img = new BufferedImage(cm, raster, true, null);
-        if (scale != 1.0 && g2d instanceof SunGraphics2D sg2d) {
-            sg2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            sg2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-            sg2d.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION, RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY);
-        }
-        g2d.drawImage(img, 0, 0, width, height, 0, 0, nativeW, nativeH, null);
+        // The image is already rendered at the buffer's scale; blit it one to one instead of
+        // resampling it through the user-space transform, which blurs the title text
+        AffineTransform tx = g2d.getTransform();
+        Point2D origin = tx.transform(new Point2D.Double(0, 0), null);
+        g2d.setTransform(new AffineTransform());
+        g2d.drawImage(img, (int) Math.round(origin.getX()), (int) Math.round(origin.getY()), null);
+        g2d.setTransform(tx);
     }
 
     @Override
